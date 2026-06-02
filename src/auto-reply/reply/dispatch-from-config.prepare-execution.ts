@@ -166,6 +166,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     accumulatedBlockText: "",
     accumulatedBlockTtsText: "",
     blockCount: 0,
+    deliveredAnyVisibleBlockText: false,
     hasPendingDirectBlockReplyDelivery: false,
     progressCallbackStartTail: Promise.resolve(),
   };

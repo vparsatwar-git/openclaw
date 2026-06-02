@@ -1,6 +1,7 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveDirectiveOnlyTtsCaptionText } from "../../tts/directives.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
@@ -24,6 +25,7 @@ import type { ReplyDispatchDeliveryOutcome } from "./reply-dispatcher.js";
 
 export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState) {
   const {
+    canCaptionFinalTts,
     cfg,
     chatType,
     ctx,
@@ -47,6 +49,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     throwIfDispatchOperationAborted,
     turnLedger,
     waitForPendingDirectBlockReplyDelivery,
+    willUseCaptionedFinalTts,
   } = state;
   const replies = replyResult ? (Array.isArray(replyResult) ? replyResult : [replyResult]) : [];
   const pendingFinalDelivery = {
@@ -76,6 +79,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
 
   let queuedFinal = false;
   let routedFinalCount = 0;
+  let deliveredFinalTtsMedia = false;
   let attemptedFinalDelivery = false;
   let finalDeliveryFailed = false;
   const finalDeliveries: Array<{
@@ -134,6 +138,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     attemptedFinalDelivery = true;
     queuedFinal = finalReply.queuedFinal || queuedFinal;
+    deliveredFinalTtsMedia = finalReply.deliveredMedia || deliveredFinalTtsMedia;
     routedFinalCount += finalReply.routedFinalCount;
     if (finalReply.queuedFinal) {
       if (finalReply.dispatcherOutcome) {
@@ -190,15 +195,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       channelId: deliveryChannel,
       accountId: replyRoute.accountId,
     });
-    // Generate TTS-only reply after block streaming completes (when there's no final reply).
-    // This handles the case where block streaming succeeds and drops final payloads,
-    // but we still want TTS audio to be generated from the accumulated block content.
     if (
       ttsMode === "final" &&
-      replies.length === 0 &&
+      !deliveredFinalTtsMedia &&
+      !queuedFinal &&
       state.progressState.blockCount > 0 &&
       state.progressState.accumulatedBlockTtsText.trim()
     ) {
+      let ttsMediaDelivered = false;
       try {
         await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
         throwIfDispatchOperationAborted();
@@ -212,23 +216,36 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           accountId: replyRoute.accountId,
         });
         throwIfDispatchOperationAborted();
-        // Only send if TTS was actually applied (mediaUrl exists)
         if (ttsSyntheticReply.mediaUrl) {
-          // Send TTS-only payload (no text, just audio) so it doesn't duplicate the block content.
-          // Keep the spoken text only for hooks/archive consumers.
-          const ttsOnlyPayload = markReplyPayloadAsTtsSupplement(
+          const directiveConsumedAllText =
+            !state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText != null;
+          const directiveCaptionText =
+            canCaptionFinalTts && directiveConsumedAllText
+              ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
+              : undefined;
+          const finalCaptionText = directiveCaptionText
+            ? directiveCaptionText
+            : canCaptionFinalTts && willUseCaptionedFinalTts
+              ? state.progressState.accumulatedBlockText
+              : undefined;
+          const textAlreadyDelivered =
+            canCaptionFinalTts && finalCaptionText
+              ? undefined
+              : { visibleTextAlreadyDelivered: true };
+          const ttsPayload = markReplyPayloadAsTtsSupplement(
             {
+              ...(finalCaptionText ? { text: finalCaptionText } : {}),
               mediaUrl: ttsSyntheticReply.mediaUrl,
               audioAsVoice: ttsSyntheticReply.audioAsVoice,
               spokenText: state.progressState.accumulatedBlockTtsText,
               trustedLocalMedia: true,
             },
             state.progressState.accumulatedBlockTtsText,
-            { visibleTextAlreadyDelivered: true },
+            textAlreadyDelivered,
           );
-          const normalizedTtsOnlyPayload = await state.normalizeReplyMediaPayload(ttsOnlyPayload);
+          const normalizedTtsPayload = await state.normalizeReplyMediaPayload(ttsPayload);
           throwIfDispatchOperationAborted();
-          const result = await routeReplyToOriginating(normalizedTtsOnlyPayload, {
+          const result = await routeReplyToOriginating(normalizedTtsPayload, {
             abortSignal: getDispatchAbortSignal(),
             kind: "final",
           });
@@ -236,6 +253,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             queuedFinal = result.ok || queuedFinal;
             if (isRoutedReplyDelivered(result)) {
               routedFinalCount += 1;
+              ttsMediaDelivered = true;
             }
             if (!result.ok) {
               logVerbose(
@@ -245,8 +263,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           } else {
             throwIfDispatchOperationAborted();
             markInboundDedupeReplayUnsafe();
-            queuedFinal =
-              turnLedger.sendQueued("final", normalizedTtsOnlyPayload).queued || queuedFinal;
+            const ttsSend = turnLedger.sendQueued("final", normalizedTtsPayload);
+            queuedFinal = ttsSend.queued || queuedFinal;
+            ttsMediaDelivered = ttsSend.queued;
           }
         }
       } catch (err) {
@@ -256,6 +275,45 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         logVerbose(
           `dispatch-from-config: accumulated block TTS failed: ${formatErrorMessage(err)}`,
         );
+      }
+      if (
+        !ttsMediaDelivered &&
+        state.progressState.accumulatedBlockText.trim() &&
+        (willUseCaptionedFinalTts ||
+          (!state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText != null))
+      ) {
+        try {
+          throwIfDispatchOperationAborted();
+          const directiveFallbackText =
+            !state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText
+              ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
+              : undefined;
+          const fallbackText = directiveFallbackText ?? state.progressState.accumulatedBlockText;
+          if (fallbackText) {
+            const fallbackPayload: ReplyPayload = { text: fallbackText };
+            const result = await routeReplyToOriginating(fallbackPayload, {
+              abortSignal: getDispatchAbortSignal(),
+              kind: "final",
+            });
+            if (result) {
+              queuedFinal = result.ok || queuedFinal;
+              if (isRoutedReplyDelivered(result)) {
+                routedFinalCount += 1;
+              }
+            } else {
+              throwIfDispatchOperationAborted();
+              markInboundDedupeReplayUnsafe();
+              queuedFinal = turnLedger.sendQueued("final", fallbackPayload).queued || queuedFinal;
+            }
+          }
+        } catch (err) {
+          if (isDispatchReplyOperationAbortedError(err)) {
+            throw err;
+          }
+          logVerbose(
+            `dispatch-from-config: TTS text fallback failed: ${formatErrorMessage(err)}`,
+          );
+        }
       }
     }
   }

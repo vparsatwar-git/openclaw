@@ -3,8 +3,12 @@ import {
   hasOutboundReplyContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { resolveChannelTtsVoiceDelivery } from "../../channels/plugins/index.js";
 import { logVerbose } from "../../globals.js";
 import { createPluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
+import { resolveDirectiveOnlyTtsCaptionText } from "../../tts/directives.js";
+import { resolveStatusTtsSnapshot } from "../../tts/status-config.js";
+import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -212,6 +216,28 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const reply = resolveSendableOutboundReplyParts(payload);
     return !reply.hasMedia && !hasExecApprovalPayload(payload);
   };
+  const supportsCaptionedVoice =
+    resolveChannelTtsVoiceDelivery(deliveryChannel)?.captionedFinalText ?? false;
+  const captionedFinalTtsMode = resolveConfiguredTtsMode(cfg, {
+    agentId: sessionAgentId,
+    channelId: deliveryChannel,
+    accountId: replyRoute.accountId,
+  });
+  const captionedFinalTtsStatus = resolveStatusTtsSnapshot({
+    cfg,
+    sessionAuto: sessionTtsAuto,
+    agentId: sessionAgentId,
+    channelId: deliveryChannel,
+    accountId: replyRoute.accountId,
+  });
+  const canCaptionFinalTts =
+    supportsCaptionedVoice &&
+    captionedFinalTtsMode === "final" &&
+    captionedFinalTtsStatus != null &&
+    captionedFinalTtsStatus.autoMode !== "off" &&
+    !(captionedFinalTtsStatus.autoMode === "inbound" && !state.inboundAudio);
+  const willUseCaptionedFinalTts =
+    canCaptionFinalTts && captionedFinalTtsStatus?.autoMode !== "tagged";
   const deliveredBlockContentKeys = new Set<string>();
   const pendingBlockDeliveryOutcomes = new Map<
     string,
@@ -234,10 +260,12 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
   const recordRoutedBlockReplyDelivery = (
     payload: ReplyPayload,
     result: Awaited<ReturnType<typeof sendPayloadAsync>>,
-  ): void => {
+  ): boolean => {
     if (result && isRoutedReplyDelivered(result)) {
       deliveredBlockContentKeys.add(createBlockReplyContentKey(payload));
+      return true;
     }
+    return false;
   };
   const wasReplyDeliveredAsBlock = async (
     payload: ReplyPayload,
@@ -286,6 +314,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     dedupedAgainstBlock?: boolean;
     queuedFinal: boolean;
     routedFinalCount: number;
+    deliveredMedia: boolean;
     dispatcherOutcome?: Promise<ReplyDispatchDeliveryOutcome>;
   }> => {
     const abortSignal = options.abortSignal ?? state.getDispatchAbortSignal();
@@ -332,13 +361,26 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
             accountId: replyRoute.accountId,
           });
     throwIfFinalDeliveryAborted();
-    let normalizedPayload = await state.normalizeReplyMediaPayload(ttsPayload);
+    const directiveOnlyCaptionText =
+      canCaptionFinalTts && ttsPayload.mediaUrl && !normalizeOptionalString(ttsPayload.text)
+        ? resolveDirectiveOnlyTtsCaptionText(payload.text)
+        : undefined;
+    const finalTtsPayload = directiveOnlyCaptionText
+      ? { ...ttsPayload, text: directiveOnlyCaptionText }
+      : ttsPayload;
+    let normalizedPayload = await state.normalizeReplyMediaPayload(finalTtsPayload);
+    const deliveredMedia = resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
     throwIfFinalDeliveryAborted();
     const deliveredAsBlock = await wasReplyDeliveredAsBlock(payload, abortSignal);
     throwIfFinalDeliveryAborted();
     if (deliveredAsBlock) {
       if (createBlockReplyContentKey(normalizedPayload) === createBlockReplyContentKey(payload)) {
-        return { dedupedAgainstBlock: true, queuedFinal: false, routedFinalCount: 0 };
+        return {
+          dedupedAgainstBlock: true,
+          queuedFinal: false,
+          routedFinalCount: 0,
+          deliveredMedia: false,
+        };
       }
       // Final-only transforms such as TTS still need delivery, but the block already
       // made the text visible. Preserve only the newly added media/rich payload.
@@ -347,7 +389,12 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         text: undefined,
       });
       if (!hasOutboundReplyContent(normalizedPayload, { trimText: true })) {
-        return { dedupedAgainstBlock: true, queuedFinal: false, routedFinalCount: 0 };
+        return {
+          dedupedAgainstBlock: true,
+          queuedFinal: false,
+          routedFinalCount: 0,
+          deliveredMedia: false,
+        };
       }
     }
     const result = await state.routeReplyToOriginating(normalizedPayload, {
@@ -370,6 +417,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       return {
         queuedFinal: result.ok,
         routedFinalCount: isRoutedReplyDelivered(result) ? 1 : 0,
+        deliveredMedia,
       };
     }
     throwIfFinalDeliveryAborted();
@@ -443,6 +491,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     return {
       queuedFinal,
       routedFinalCount: 0,
+      deliveredMedia,
       ...(queuedFinal && dispatcherOutcome ? { dispatcherOutcome } : {}),
     };
   };
@@ -616,6 +665,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     recordRoutedBlockReplyDelivery,
     wasReplyDeliveredAsBlock,
     sendFinalPayload,
+    canCaptionFinalTts,
+    willUseCaptionedFinalTts,
     routeState,
   });
   return { status: "ready" as const, state: nextState };

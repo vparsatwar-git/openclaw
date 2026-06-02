@@ -29,6 +29,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     cleanBlockTtsDirectiveText,
     commentaryPayloadsEnabled,
     ctx,
+    canCaptionFinalTts,
     deliveryChannel,
     dispatcher,
     flushPendingCommentaryProgress,
@@ -63,6 +64,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     typing,
     waitForPendingDirectBlockReplyDelivery,
     wrapProgressCallback,
+    willUseCaptionedFinalTts,
   } = state;
   let deliberateSilentTerminalReply = false;
   const replyResult = await runWithDispatchLifecycleAdmission(
@@ -90,7 +92,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 shouldSuppressToolErrorWarnings: state.shouldSuppressToolErrorWarnings,
                 typingPolicy: typing.typingPolicy,
                 suppressTyping: typing.suppressTyping,
-                onPartialReply: wrapProgressCallback(params.replyOptions?.onPartialReply),
+                onPartialReply: canCaptionFinalTts
+                  ? undefined
+                  : wrapProgressCallback(params.replyOptions?.onPartialReply),
                 onReasoningStream: wrapProgressCallback(params.replyOptions?.onReasoningStream),
                 streamReasoningInNonStreamModes:
                   params.replyOptions?.streamReasoningInNonStreamModes,
@@ -447,6 +451,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                       state.progressState.accumulatedBlockTtsText += payload.text;
                       state.progressState.blockCount++;
                     }
+                    if (willUseCaptionedFinalTts) {
+                      return;
+                    }
                     const visiblePayload =
                       payload.text &&
                       cleanBlockTtsDirectiveText &&
@@ -507,11 +514,14 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                         false,
                         "block",
                       );
-                      state.recordRoutedBlockReplyDelivery(normalizedPayload, result);
+                      if (state.recordRoutedBlockReplyDelivery(normalizedPayload, result)) {
+                        state.progressState.deliveredAnyVisibleBlockText = true;
+                      }
                     } else {
                       markInboundDedupeReplayUnsafe();
                       const delivered = state.sendTrackedBlockReply(normalizedPayload);
                       if (delivered) {
+                        state.progressState.deliveredAnyVisibleBlockText = true;
                         state.progressState.hasPendingDirectBlockReplyDelivery = true;
                       }
                     }
