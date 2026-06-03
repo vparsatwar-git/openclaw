@@ -369,7 +369,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       ? { ...ttsPayload, text: directiveOnlyCaptionText }
       : ttsPayload;
     let normalizedPayload = await state.normalizeReplyMediaPayload(finalTtsPayload);
-    const deliveredMedia = resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
+    const payloadHasMedia = resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
     throwIfFinalDeliveryAborted();
     const deliveredAsBlock = await wasReplyDeliveredAsBlock(payload, abortSignal);
     throwIfFinalDeliveryAborted();
@@ -417,7 +417,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       return {
         queuedFinal: result.ok,
         routedFinalCount: isRoutedReplyDelivered(result) ? 1 : 0,
-        deliveredMedia,
+        // Only treat media as delivered when the route actually delivered it, so a
+        // failed/suppressed final send still lets the accumulated-text fallback run.
+        deliveredMedia: payloadHasMedia && isRoutedReplyDelivered(result),
       };
     }
     throwIfFinalDeliveryAborted();
@@ -491,7 +493,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     return {
       queuedFinal,
       routedFinalCount: 0,
-      deliveredMedia,
+      deliveredMedia: payloadHasMedia && queuedFinal,
       ...(queuedFinal && dispatcherOutcome ? { dispatcherOutcome } : {}),
     };
   };
