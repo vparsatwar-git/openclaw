@@ -80,6 +80,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   let queuedFinal = false;
   let routedFinalCount = 0;
   let deliveredFinalTtsMedia = false;
+  let deliveredFinalToUser = false;
   let attemptedFinalDelivery = false;
   let finalDeliveryFailed = false;
   const finalDeliveries: Array<{
@@ -139,6 +140,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     attemptedFinalDelivery = true;
     queuedFinal = finalReply.queuedFinal || queuedFinal;
     deliveredFinalTtsMedia = finalReply.deliveredMedia || deliveredFinalTtsMedia;
+    deliveredFinalToUser = finalReply.deliveredFinal || deliveredFinalToUser;
     routedFinalCount += finalReply.routedFinalCount;
     if (finalReply.queuedFinal) {
       if (finalReply.dispatcherOutcome) {
@@ -198,7 +200,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     if (
       ttsMode === "final" &&
       !deliveredFinalTtsMedia &&
-      !queuedFinal &&
+      // Gate on delivered-to-user, not the handled flag: a hook-suppressed final
+      // sets queuedFinal (handled) but never reaches the user, so the synth + text
+      // fallback must still run. Genuine deliveries keep this blocked.
+      !deliveredFinalToUser &&
       state.progressState.blockCount > 0 &&
       state.progressState.accumulatedBlockTtsText.trim()
     ) {

@@ -315,6 +315,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     queuedFinal: boolean;
     routedFinalCount: number;
     deliveredMedia: boolean;
+    deliveredFinal: boolean;
     dispatcherOutcome?: Promise<ReplyDispatchDeliveryOutcome>;
   }> => {
     const abortSignal = options.abortSignal ?? state.getDispatchAbortSignal();
@@ -420,6 +421,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         // Only treat media as delivered when the route actually delivered it, so a
         // failed/suppressed final send still lets the accumulated-text fallback run.
         deliveredMedia: payloadHasMedia && isRoutedReplyDelivered(result),
+        // Delivered-to-user: false on suppress/fail. Drives the accumulated-block
+        // fallback so a hook-suppressed final (ok but not delivered) is not dropped.
+        deliveredFinal: isRoutedReplyDelivered(result),
       };
     }
     throwIfFinalDeliveryAborted();
@@ -494,6 +498,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       queuedFinal,
       routedFinalCount: 0,
       deliveredMedia: payloadHasMedia && queuedFinal,
+      deliveredFinal: queuedFinal,
       ...(queuedFinal && dispatcherOutcome ? { dispatcherOutcome } : {}),
     };
   };
