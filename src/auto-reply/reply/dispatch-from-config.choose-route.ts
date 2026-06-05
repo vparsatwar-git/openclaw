@@ -316,6 +316,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     routedFinalCount: number;
     deliveredMedia: boolean;
     deliveredFinal: boolean;
+    deliveredFinalVisibleText: boolean;
     dispatcherOutcome?: Promise<ReplyDispatchDeliveryOutcome>;
   }> => {
     const abortSignal = options.abortSignal ?? state.getDispatchAbortSignal();
@@ -349,6 +350,11 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       markInboundDedupeReplayUnsafe();
       finalReplyDeliveryStarted = true;
     }
+    // Capture the original reply's media before TTS so we can tell a genuinely
+    // synthesized captioned voice (no media in, media out) apart from an ordinary
+    // image/file final. Only synthesized media should count as delivered TTS media
+    // for the captioned block-text fallback gate.
+    const replyHadOwnMedia = resolveSendableOutboundReplyParts(payload).hasMedia;
     const ttsPayload =
       payload.isReasoning === true || payload.isCommentary === true
         ? payload
@@ -370,7 +376,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       ? { ...ttsPayload, text: directiveOnlyCaptionText }
       : ttsPayload;
     let normalizedPayload = await state.normalizeReplyMediaPayload(finalTtsPayload);
-    const payloadHasMedia = resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
+    const normalizedFinalParts = resolveSendableOutboundReplyParts(normalizedPayload);
+    const payloadHasMedia = normalizedFinalParts.hasMedia;
+    const payloadHasVisibleText = normalizedFinalParts.hasText;
     throwIfFinalDeliveryAborted();
     const deliveredAsBlock = await wasReplyDeliveredAsBlock(payload, abortSignal);
     throwIfFinalDeliveryAborted();
@@ -420,10 +428,14 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         routedFinalCount: isRoutedReplyDelivered(result) ? 1 : 0,
         // Only treat media as delivered when the route actually delivered it, so a
         // failed/suppressed final send still lets the accumulated-text fallback run.
-        deliveredMedia: payloadHasMedia && isRoutedReplyDelivered(result),
+        deliveredMedia: payloadHasMedia && isRoutedReplyDelivered(result) && !replyHadOwnMedia,
         // Delivered-to-user: false on suppress/fail. Drives the accumulated-block
         // fallback so a hook-suppressed final (ok but not delivered) is not dropped.
         deliveredFinal: isRoutedReplyDelivered(result),
+        // Whether the delivered final actually carried visible text/caption. Lets
+        // the captioned fallback gate distinguish a text-bearing final from an
+        // ordinary media-only final that left accumulated block text undelivered.
+        deliveredFinalVisibleText: payloadHasVisibleText && isRoutedReplyDelivered(result),
       };
     }
     throwIfFinalDeliveryAborted();
@@ -497,8 +509,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     return {
       queuedFinal,
       routedFinalCount: 0,
-      deliveredMedia: payloadHasMedia && queuedFinal,
+      deliveredMedia: payloadHasMedia && queuedFinal && !replyHadOwnMedia,
       deliveredFinal: queuedFinal,
+      deliveredFinalVisibleText: payloadHasVisibleText && queuedFinal,
       ...(queuedFinal && dispatcherOutcome ? { dispatcherOutcome } : {}),
     };
   };

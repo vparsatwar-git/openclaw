@@ -81,6 +81,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   let routedFinalCount = 0;
   let deliveredFinalTtsMedia = false;
   let deliveredFinalToUser = false;
+  // Tracks whether any delivered final carried visible text/caption. In
+  // captioned-final mode an ordinary media-only final delivers to the user but
+  // carries no text, so deliveredFinalToUser alone would wrongly suppress the
+  // accumulated block-text fallback. This signal keeps that text flowing.
+  let deliveredFinalVisibleText = false;
   let attemptedFinalDelivery = false;
   let finalDeliveryFailed = false;
   const finalDeliveries: Array<{
@@ -141,6 +146,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     queuedFinal = finalReply.queuedFinal || queuedFinal;
     deliveredFinalTtsMedia = finalReply.deliveredMedia || deliveredFinalTtsMedia;
     deliveredFinalToUser = finalReply.deliveredFinal || deliveredFinalToUser;
+    deliveredFinalVisibleText = finalReply.deliveredFinalVisibleText || deliveredFinalVisibleText;
     routedFinalCount += finalReply.routedFinalCount;
     if (finalReply.queuedFinal) {
       if (finalReply.dispatcherOutcome) {
@@ -202,8 +208,13 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       !deliveredFinalTtsMedia &&
       // Gate on delivered-to-user, not the handled flag: a hook-suppressed final
       // sets queuedFinal (handled) but never reaches the user, so the synth + text
-      // fallback must still run. Genuine deliveries keep this blocked.
-      !deliveredFinalToUser &&
+      // fallback must still run. Genuine deliveries keep this blocked. In
+      // captioned-final mode an ordinary media-only final delivers to the user but
+      // carries no visible text, so block on delivered visible text/TTS media there
+      // instead — otherwise the accumulated assistant text would be dropped.
+      (willUseCaptionedFinalTts
+        ? !(deliveredFinalTtsMedia || deliveredFinalVisibleText)
+        : !deliveredFinalToUser) &&
       state.progressState.blockCount > 0 &&
       state.progressState.accumulatedBlockTtsText.trim()
     ) {
