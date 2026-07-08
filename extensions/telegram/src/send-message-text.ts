@@ -24,6 +24,7 @@ import {
 } from "./rich-message.js";
 import {
   buildTelegramPlainFallbackPlan,
+  isTelegramEmptyContentError,
   splitTelegramPlainTextChunks,
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
@@ -298,19 +299,32 @@ export function createTelegramTextSender(config: {
       if (!chunk) {
         continue;
       }
-      const { result: res, acceptedParams } = await sendTelegramTextChunk(
-        chunk,
-        buildTextParams(
-          index,
-          chunks.length,
-          index === chunks.length - 1,
-          options.replyToAlreadyUsed === true,
-        ),
-      );
       const finalPart = index === chunks.length - 1;
+      const sendParams = buildTextParams(
+        index,
+        chunks.length,
+        finalPart,
+        options.replyToAlreadyUsed === true,
+      );
+      let sent: Awaited<ReturnType<typeof sendTelegramTextChunk>>;
+      try {
+        sent = await sendTelegramTextChunk(chunk, sendParams);
+      } catch (err) {
+        if (!isTelegramEmptyContentError(err)) {
+          throw err;
+        }
+        if (chunk.htmlText && chunk.plainText.trim().length > 0) {
+          sent = await sendTelegramTextChunk({ plainText: chunk.plainText }, sendParams);
+        } else {
+          sendLogger.warn(
+            `telegram ${context} chunk rejected as empty content; skipping: ${formatErrorMessage(err)}`,
+          );
+          continue;
+        }
+      }
       await delivery.record({
-        result: res,
-        acceptedParams,
+        result: sent.result,
+        acceptedParams: sent.acceptedParams,
         plainText: chunk.plainText,
         finalPart,
         hasInlineKeyboard: finalPart && Boolean(replyMarkup),
