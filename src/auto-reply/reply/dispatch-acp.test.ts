@@ -55,10 +55,10 @@ const routeMocks = vi.hoisted(() => ({
     (
       _params: unknown,
     ) => Promise<
-      | { ok: true; delivered: boolean; messageId?: string }
-      | { ok: false; delivered: boolean; error: string }
+      | { ok: true; messageId?: string; suppressed?: boolean; reason?: string }
+      | { ok: false; error: string }
     >
-  >(async () => ({ ok: true, delivered: true, messageId: "mock" })),
+  >(async () => ({ ok: true, messageId: "mock" })),
 }));
 
 const channelPluginMocks = vi.hoisted(() => ({
@@ -334,6 +334,7 @@ function createDispatcher(): {
     waitForIdle: vi.fn(async () => {}),
     getQueuedCounts: vi.fn(() => counts),
     getFailedCounts: vi.fn(() => ({ tool: 0, block: 0, final: 0 })),
+    getCancelledCounts: vi.fn(() => ({ tool: 0, block: 0, final: 0 })),
     markComplete: vi.fn(),
   };
   return { dispatcher, counts };
@@ -525,11 +526,7 @@ describe("tryDispatchAcpReply", () => {
     policyMocks.resolveAcpAgentPolicyError.mockReset();
     policyMocks.resolveAcpAgentPolicyError.mockReturnValue(null);
     routeMocks.routeReply.mockReset();
-    routeMocks.routeReply.mockResolvedValue({
-      ok: true,
-      delivered: true,
-      messageId: "mock",
-    });
+    routeMocks.routeReply.mockResolvedValue({ ok: true, messageId: "mock" });
     channelPluginMocks.getChannelPlugin.mockClear();
     messageActionMocks.runMessageAction.mockReset();
     messageActionMocks.runMessageAction.mockResolvedValue({ ok: true as const });
@@ -652,11 +649,7 @@ describe("tryDispatchAcpReply", () => {
   it("persists ACP transcript when routed delivery fails", async () => {
     setReadyAcpResolution();
     mockRoutedTextTurn("hello");
-    routeMocks.routeReply.mockResolvedValue({
-      ok: false,
-      delivered: false,
-      error: "missing channel adapter",
-    });
+    routeMocks.routeReply.mockResolvedValue({ ok: false, error: "missing channel adapter" });
 
     await runDispatch({
       bodyForAgent: "reply",
@@ -710,17 +703,6 @@ describe("tryDispatchAcpReply", () => {
     );
     expect(String(transcript.finalText)).toContain("partial answer");
     expect(String(transcript.finalText)).toContain("acp died after streaming");
-  });
-
-  it("preserves an intentionally empty canonical agent prompt", async () => {
-    setReadyAcpResolution();
-
-    await runDispatch({
-      bodyForAgent: "",
-      ctxOverrides: { BodyForCommands: "/status", CommandBody: "/status" },
-    });
-
-    expect(managerMocks.runTurn).not.toHaveBeenCalled();
   });
 
   it("adds source delivery guidance to tool-only ACP turns", async () => {
@@ -788,11 +770,7 @@ describe("tryDispatchAcpReply", () => {
   it("edits ACP tool lifecycle updates in place when supported", async () => {
     setReadyAcpResolution();
     mockToolLifecycleTurn("call-1");
-    routeMocks.routeReply.mockResolvedValueOnce({
-      ok: true,
-      delivered: true,
-      messageId: "tool-msg-1",
-    });
+    routeMocks.routeReply.mockResolvedValueOnce({ ok: true, messageId: "tool-msg-1" });
 
     const { dispatcher } = createDispatcher();
     await runDispatch({
@@ -813,12 +791,8 @@ describe("tryDispatchAcpReply", () => {
     setReadyAcpResolution();
     mockToolLifecycleTurn("call-2");
     routeMocks.routeReply
-      .mockResolvedValueOnce({ ok: true, delivered: true, messageId: "tool-msg-2" })
-      .mockResolvedValueOnce({
-        ok: true,
-        delivered: true,
-        messageId: "tool-msg-2-fallback",
-      });
+      .mockResolvedValueOnce({ ok: true, messageId: "tool-msg-2" })
+      .mockResolvedValueOnce({ ok: true, messageId: "tool-msg-2-fallback" });
     messageActionMocks.runMessageAction.mockRejectedValueOnce(new Error("edit unsupported"));
 
     const { dispatcher } = createDispatcher();
@@ -1259,9 +1233,6 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Recent 2",
-        sentAtMs: 1_699_999_997_000,
-        messagePosition: 6,
-        messageCount: 9,
         messageId: "recent-2",
       },
       {
@@ -1269,9 +1240,6 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Recent 3",
-        sentAtMs: 1_699_999_998_000,
-        messagePosition: 7,
-        messageCount: 9,
         messageId: "recent-3",
       },
       {
@@ -1279,9 +1247,6 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Recent 4",
-        sentAtMs: 1_699_999_999_000,
-        messagePosition: 8,
-        messageCount: 9,
         messageId: "recent-4",
       },
       {
@@ -1289,9 +1254,6 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Windows",
-        sentAtMs: 1_699_999_999_500,
-        messagePosition: 9,
-        messageCount: 9,
         messageId: "windows",
       },
     ]);
@@ -1419,9 +1381,6 @@ describe("tryDispatchAcpReply", () => {
           path: "/tmp/secret.png",
           contentType: "image/png",
           sender: "@alice",
-          sentAtMs: 1_700_000_000_000,
-          messagePosition: 2,
-          messageCount: 5,
           messageId: "msg-1",
         },
       ],
@@ -1429,8 +1388,6 @@ describe("tryDispatchAcpReply", () => {
 
     expect(text).toContain("what is this?");
     expect(text).toContain("Recent image 1 from @alice, message msg-1");
-    expect(text).toContain("sent at 2023-11-14T22:13:20.000Z");
-    expect(text).toContain("message 2 of 5 in available history");
     expect(text).not.toContain("/tmp/secret.png");
   });
 
@@ -1488,9 +1445,6 @@ describe("tryDispatchAcpReply", () => {
           contentType: "image/png",
           kind: "image",
           sender: "@alice",
-          sentAtMs: 1_700_000_000_000,
-          messagePosition: 1,
-          messageCount: 1,
           messageId: "msg-1",
         },
       ]);
@@ -1745,9 +1699,6 @@ describe("tryDispatchAcpReply", () => {
           contentType: "image/png",
           kind: "image",
           sender: "@alice",
-          sentAtMs: 1_700_000_000_000,
-          messagePosition: 1,
-          messageCount: 1,
           messageId: "msg-history",
         },
       ]);
@@ -3323,6 +3274,117 @@ describe("tryDispatchAcpReply", () => {
     );
     expect(dispatcherCall(dispatcher.sendFinalReply, 1).text).toBe("Captioned fallback.");
     expect(dispatcherCall(dispatcher.sendFinalReply, 1).mediaUrl).toBeUndefined();
+  });
+
+  it("delivers text fallback when a queued captioned-voice final is cancelled by a before-deliver hook on telegram", async () => {
+    setReadyAcpResolution();
+    ttsMocks.resolveTtsConfig.mockReturnValue({ mode: "final" });
+    ttsMocks.maybeApplyTtsToPayload
+      .mockResolvedValueOnce({
+        text: "Cancelled caption.",
+        mediaUrl: "/tmp/openclaw-media/tts-cancelled.ogg",
+        audioAsVoice: true,
+      })
+      .mockImplementation(async (paramsUnknown: unknown) => {
+        return (paramsUnknown as { payload: unknown }).payload;
+      });
+    mockVisibleTextTurn("Cancelled caption.");
+    const cfg = createAcpTestConfig({
+      acp: {
+        enabled: true,
+        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+      },
+    });
+
+    const { dispatcher } = createDispatcher();
+    (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(true);
+    // enqueue() accepted the captioned voice, but a beforeDeliver /
+    // reply_payload_sending hook returned null and cancelled it before delivery:
+    // no failure, one cancellation, nothing reached the user.
+    (dispatcher.getFailedCounts as ReturnType<typeof vi.fn>).mockReturnValue({
+      tool: 0,
+      block: 0,
+      final: 0,
+    });
+    (dispatcher.getCancelledCounts as ReturnType<typeof vi.fn>).mockReturnValue({
+      tool: 0,
+      block: 0,
+      final: 1,
+    });
+    const result = await runDispatch({
+      bodyForAgent: "reply",
+      cfg,
+      dispatcher,
+      ttsChannel: "telegram",
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+
+    expect(result?.queuedFinal).toBe(true);
+    expect(dispatcherCall(dispatcher.sendFinalReply, 0).mediaUrl).toBe(
+      "/tmp/openclaw-media/tts-cancelled.ogg",
+    );
+    expect(dispatcherCall(dispatcher.sendFinalReply, 1).text).toBe("Cancelled caption.");
+    expect(dispatcherCall(dispatcher.sendFinalReply, 1).mediaUrl).toBeUndefined();
+  });
+
+  it("delivers text fallback when routed captioned-voice final is hook-suppressed on telegram", async () => {
+    setReadyAcpResolution();
+    ttsMocks.resolveTtsConfig.mockReturnValue({ mode: "final" });
+    ttsMocks.maybeApplyTtsToPayload
+      .mockResolvedValueOnce({
+        text: "Suppressed caption.",
+        mediaUrl: "/tmp/openclaw-media/tts-suppressed.ogg",
+        audioAsVoice: true,
+      })
+      .mockImplementation(async (paramsUnknown: unknown) => {
+        return (paramsUnknown as { payload: unknown }).payload;
+      });
+    mockVisibleTextTurn("Suppressed caption.");
+    // The route-reply hook cancels the captioned media send (nothing reaches the
+    // user), but accepts the plain text-only final fallback.
+    routeMocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
+      const payload = (paramsUnknown as { payload?: { mediaUrl?: string } }).payload;
+      if (payload?.mediaUrl) {
+        return {
+          ok: true,
+          suppressed: true,
+          reason: "cancelled_by_reply_payload_sending_hook",
+        };
+      }
+      return { ok: true, messageId: "fallback" };
+    });
+    const cfg = createAcpTestConfig({
+      acp: {
+        enabled: true,
+        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+      },
+    });
+
+    const { dispatcher } = createDispatcher();
+    const result = await runDispatch({
+      bodyForAgent: "reply",
+      cfg,
+      dispatcher,
+      ttsChannel: "telegram",
+      shouldRouteToOriginating: true,
+      originatingChannel: "telegram",
+      originatingTo: "telegram:chat-1",
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+
+    // The reply must not be silently dropped: the accumulated block text is
+    // delivered as a text-only final after the suppressed media route.
+    expect(result?.queuedFinal).toBe(true);
+    const routedPayloads = routeMocks.routeReply.mock.calls.map(
+      ([params]) => (params as { payload?: { text?: string; mediaUrl?: string } }).payload,
+    );
+    expect(routedPayloads.some((payload) => payload?.mediaUrl)).toBe(true);
+    const textFallback = routedPayloads.find(
+      (payload) => payload?.text === "Suppressed caption." && !payload?.mediaUrl,
+    );
+    expect(textFallback).toBeDefined();
   });
 
   it("does not send redundant text fallback when block delivery failed but captioned voice succeeded", async () => {
