@@ -80,6 +80,7 @@ type ChatMetadataResult = {
   commands?: unknown[];
   models?: unknown[];
   swarmEnabled: boolean;
+  catalogMode?: "replace";
 };
 
 async function handleChatMetadataRequest({
