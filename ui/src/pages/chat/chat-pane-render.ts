@@ -21,6 +21,7 @@ import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
 import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
 import { renderBoardSessionSurface } from "./board-session-surface.ts";
 import { clearChatHistory } from "./chat-history.ts";
+import { replaceModeModelSettingsHref } from "./chat-model-catalog.ts";
 import { createChatModelSetupBanner, requiresChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneHeader } from "./chat-pane-header.ts";
 import {
@@ -392,6 +393,11 @@ export class ChatPane extends ChatPaneHeader {
               gatewayAvailable: Boolean(state.client),
               loading: state.chatLoading,
               modelCatalog: state.chatModelCatalog,
+              catalogMode: state.chatModelCatalogMode,
+              modelSettingsHref: replaceModeModelSettingsHref(
+                state.chatModelCatalogMode,
+                state.basePath,
+              ),
               modelOverrides: state.sessions.state.modelOverrides,
               modelSelectionLocked: selectedSession?.modelSelectionLocked === true,
               modelSelectionRuntimeId: selectedSession?.agentRuntime?.id,
