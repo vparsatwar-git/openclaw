@@ -399,7 +399,8 @@ type ChildCompletionRow = {
   task: string;
   label?: string;
   createdAt: number;
-  execution: ChildCompletionExecution;
+  endedAt?: number;
+  execution?: ChildCompletionExecution;
   frozenResultText?: string | null;
   completion?: {
     resultText?: string | null;
@@ -411,13 +412,23 @@ type ChildCompletionRow = {
       fallbackFrozenResultText?: string | null;
     };
   };
+  outcome?: SubagentRunOutcome;
 };
 
 type ChildCompletionSection = {
   index: number;
   text: string;
   actionable: boolean;
+  runId?: string;
 };
+
+function getChildCompletionOutcome(child: ChildCompletionRow): SubagentRunOutcome | undefined {
+  return child.outcome ?? child.execution?.outcome;
+}
+
+function getChildCompletionEndedAt(child: ChildCompletionRow): number | undefined {
+  return child.endedAt ?? child.execution?.endedAt;
+}
 
 function selectChildCompletionResultText(child: ChildCompletionRow): string | undefined {
   const primary = child.completion?.resultText ?? child.delivery?.payload?.frozenResultText;
@@ -425,7 +436,7 @@ function selectChildCompletionResultText(child: ChildCompletionRow): string | un
     child.completion?.fallbackResultText ??
     child.delivery?.payload?.fallbackFrozenResultText ??
     child.frozenResultText;
-  if (child.execution.outcome?.status === "ok") {
+  if (getChildCompletionOutcome(child)?.status === "ok") {
     return selectDeliverableSessionsReply(primary, fallback);
   }
   return (primary ?? fallback)?.trim() || undefined;
@@ -444,14 +455,18 @@ function hasCapturedChildCompletionReply(child: ChildCompletionRow): boolean {
 export function buildChildCompletionFindings(
   children: Array<ChildCompletionRow>,
 ): string | undefined {
+  return buildChildCompletionFindingsWithRuns(children)?.text;
+}
+
+export function buildChildCompletionFindingsWithRuns(
+  children: (ChildCompletionRow & { runId?: string })[],
+): { text: string; consumedRunIds: string[] } | undefined {
   const sorted = [...children].toSorted((a, b) => {
     if (a.createdAt !== b.createdAt) {
       return a.createdAt - b.createdAt;
     }
-    const aEnded =
-      typeof a.execution.endedAt === "number" ? a.execution.endedAt : Number.MAX_SAFE_INTEGER;
-    const bEnded =
-      typeof b.execution.endedAt === "number" ? b.execution.endedAt : Number.MAX_SAFE_INTEGER;
+    const aEnded = getChildCompletionEndedAt(a) ?? Number.MAX_SAFE_INTEGER;
+    const bEnded = getChildCompletionEndedAt(b) ?? Number.MAX_SAFE_INTEGER;
     if (aEnded !== bEnded) {
       return aEnded - bEnded;
     }
@@ -467,9 +482,9 @@ export function buildChildCompletionFindings(
   const sections: ChildCompletionSection[] = [];
   for (const [index, child] of sorted.entries()) {
     const resultText = selectChildCompletionResultText(child);
-    const outcome = describeSubagentOutcome(child.execution.outcome);
+    const outcome = describeSubagentOutcome(getChildCompletionOutcome(child));
     if (
-      child.execution.outcome?.status === "ok" &&
+      getChildCompletionOutcome(child)?.status === "ok" &&
       !resultText &&
       hasCapturedChildCompletionReply(child)
     ) {
@@ -483,12 +498,13 @@ export function buildChildCompletionFindings(
     const displayIndex = sections.length + 1;
     sections.push({
       index: displayIndex,
-      actionable: child.execution.outcome?.status !== "ok",
+      actionable: getChildCompletionOutcome(child)?.status !== "ok",
       text: [
         `${displayIndex}. ${truncateChildCompletionField(title)}`,
         `status: ${truncateChildCompletionField(outcome)}`,
         formatChildResultData(resultText),
       ].join("\n"),
+      runId: typeof child.runId === "string" && child.runId.trim() ? child.runId : undefined,
     });
   }
 
@@ -511,7 +527,10 @@ export function buildChildCompletionFindings(
     ].join("\n\n");
   const allSections = sections.map((section) => section.text);
   if (render(allSections).length <= MAX_CHILD_COMPLETION_FINDINGS_CHARS) {
-    return render(allSections);
+    return {
+      text: render(allSections),
+      consumedRunIds: collectVisibleChildCompletionRunIds(sections),
+    };
   }
   const prioritizedSections = [
     ...sections.filter((section) => section.actionable),
@@ -532,35 +551,34 @@ export function buildChildCompletionFindings(
       visibleSections = nextSections;
     }
   }
-  return render(
-    visibleSections.map((section) => section.text),
-    sections.length - visibleSections.length,
-  );
+  return {
+    text: render(
+      visibleSections.map((section) => section.text),
+      sections.length - visibleSections.length,
+    ),
+    consumedRunIds: collectVisibleChildCompletionRunIds(visibleSections),
+  };
 }
 
-export function dedupeLatestChildCompletionRows(
-  children: Array<{
-    runId: string;
-    childSessionKey: string;
-    task: string;
-    label?: string;
-    generation?: number;
-    createdAt: number;
-    execution: ChildCompletionExecution;
-    frozenResultText?: string | null;
-    completion?: {
-      resultText?: string | null;
-      fallbackResultText?: string | null;
-    };
-    delivery?: {
-      payload?: {
-        frozenResultText?: string | null;
-        fallbackFrozenResultText?: string | null;
-      };
-    };
-  }>,
-) {
-  const latestByChildSessionKey = new Map<string, (typeof children)[number]>();
+function collectVisibleChildCompletionRunIds(sections: ChildCompletionSection[]): string[] {
+  const consumedRunIds: string[] = [];
+  for (const section of sections) {
+    if (section.runId) {
+      consumedRunIds.push(section.runId);
+    }
+  }
+  return consumedRunIds;
+}
+
+type ChildCompletionRunRow = ChildCompletionRow & {
+  runId: string;
+  generation?: number;
+};
+
+export function dedupeLatestChildCompletionRows<T extends ChildCompletionRunRow>(
+  children: T[],
+): T[] {
+  const latestByChildSessionKey = new Map<string, T>();
   for (const child of children) {
     const existing = latestByChildSessionKey.get(child.childSessionKey);
     if (!existing || compareSubagentRunGeneration(child, existing) > 0) {
@@ -578,7 +596,9 @@ export function filterCurrentDirectChildCompletionRows(
     task: string;
     label?: string;
     createdAt: number;
-    execution: ChildCompletionExecution;
+    endedAt?: number;
+    generation?: number;
+    execution?: ChildCompletionExecution;
     frozenResultText?: string | null;
     completion?: {
       resultText?: string | null;
@@ -590,6 +610,7 @@ export function filterCurrentDirectChildCompletionRows(
         fallbackFrozenResultText?: string | null;
       };
     };
+    outcome?: SubagentRunOutcome;
   }>,
   params: {
     requesterSessionKey: string;

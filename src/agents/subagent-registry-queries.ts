@@ -74,6 +74,11 @@ export function listRunsForControllerFromRuns(
   return results;
 }
 
+type LatestRunPair<T extends SubagentRunReadRecord = SubagentRunRecord> = {
+  runId: string;
+  entry: T;
+};
+
 /** Cached read index for display, controller grouping, and descendant queries. */
 export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRecord> = {
   getDisplaySubagentRun(childSessionKey: string): T | null;
@@ -119,6 +124,24 @@ export function buildLatestSubagentRunReadIndexFromRuns(
   };
 }
 
+function rememberLatestRunPair<T extends SubagentRunReadRecord>(
+  map: Map<string, LatestRunPair<T>>,
+  key: string,
+  runId: string,
+  entry: T,
+): void {
+  const existing = map.get(key);
+  if (!existing || compareSubagentRunGeneration(entry, existing.entry) > 0) {
+    map.set(key, { runId, entry });
+  }
+}
+
+function isRequesterConsumedCompletionSettled(entry: SubagentRunReadRecord): boolean {
+  return (
+    entry.delivery?.status === "delivered" && typeof entry.delivery.requesterConsumedAt === "number"
+  );
+}
+
 /** Builds a read index from snapshot and optional in-memory runs. */
 export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecord>(params: {
   runs: Map<string, T>;
@@ -130,9 +153,9 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
   const inMemoryDisplayByChildSessionKey = new Map<string, T>();
   const latestSnapshotActiveByChildSessionKey = new Map<string, T>();
   const latestSnapshotEndedByChildSessionKey = new Map<string, T>();
-  const latestRunsByChildSessionKey = new Map<string, T>();
+  const latestRunByChildSessionKey = new Map<string, LatestRunPair<T>>();
   const runsByControllerSessionKey = new Map<string, T[]>();
-  const latestRunByRequesterAndChildSessionKey = new Map<string, Map<string, T>>();
+  const latestRunByRequesterAndChildSessionKey = new Map<string, Map<string, LatestRunPair<T>>>();
   const activeDescendantCountBySessionKey = new Map<string, number>();
   const pendingDescendantCountBySessionKey = new Map<string, number>();
 
@@ -144,7 +167,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     rememberLatestRunEntry(inMemoryDisplayByChildSessionKey, childSessionKey, entry);
   }
 
-  for (const [, entry] of runs.entries()) {
+  for (const [runId, entry] of runs.entries()) {
     const childSessionKey = entry.childSessionKey.trim();
     const controllerSessionKey = resolveControllerSessionKey(entry);
     if (controllerSessionKey) {
@@ -158,11 +181,12 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     if (!childSessionKey) {
       continue;
     }
-    const displayRuns = isLiveUnendedSubagentRun(entry, now)
-      ? latestSnapshotActiveByChildSessionKey
-      : latestSnapshotEndedByChildSessionKey;
-    rememberLatestRunEntry(displayRuns, childSessionKey, entry);
-    rememberLatestRunEntry(latestRunsByChildSessionKey, childSessionKey, entry);
+    if (isLiveUnendedSubagentRun(entry, now)) {
+      rememberLatestRunEntry(latestSnapshotActiveByChildSessionKey, childSessionKey, entry);
+    } else {
+      rememberLatestRunEntry(latestSnapshotEndedByChildSessionKey, childSessionKey, entry);
+    }
+    rememberLatestRunPair(latestRunByChildSessionKey, childSessionKey, runId, entry);
 
     const requesterSessionKey = entry.requesterSessionKey;
     if (!requesterSessionKey) {
@@ -170,10 +194,15 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     }
     let latestByChild = latestRunByRequesterAndChildSessionKey.get(requesterSessionKey);
     if (!latestByChild) {
-      latestByChild = new Map<string, T>();
+      latestByChild = new Map<string, LatestRunPair<T>>();
       latestRunByRequesterAndChildSessionKey.set(requesterSessionKey, latestByChild);
     }
-    rememberLatestRunEntry(latestByChild, childSessionKey, entry);
+    rememberLatestRunPair(latestByChild, childSessionKey, runId, entry);
+  }
+
+  const latestRunsByChildSessionKey = new Map<string, T>();
+  for (const [childSessionKey, pair] of latestRunByChildSessionKey) {
+    latestRunsByChildSessionKey.set(childSessionKey, pair.entry);
   }
 
   const getDisplaySubagentRun = (childSessionKey: string): T | null => {
@@ -191,7 +220,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
 
   const forEachDescendantRun = (
     rootSessionKey: string,
-    visitor: (entry: T) => void | boolean,
+    visitor: (runId: string, entry: T) => void | boolean,
   ): void => {
     const root = rootSessionKey.trim();
     if (!root) {
@@ -200,17 +229,27 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     const pending = [root];
     const visited = new Set<string>([root]);
     for (const requester of pending) {
-      for (const [childSessionKey, entry] of latestRunByRequesterAndChildSessionKey.get(
-        requester,
-      ) ?? []) {
+      if (!requester) {
+        continue;
+      }
+      const latestByChild = latestRunByRequesterAndChildSessionKey.get(requester);
+      if (!latestByChild) {
+        continue;
+      }
+      for (const [childSessionKey, pair] of latestByChild) {
+        const latestForChildSession = latestRunByChildSessionKey.get(childSessionKey);
         // Only traverse the latest run per child; older retries should not keep descendants alive.
-        if (latestRunsByChildSessionKey.get(childSessionKey) !== entry) {
+        if (
+          !latestForChildSession ||
+          latestForChildSession.runId !== pair.runId ||
+          latestForChildSession.entry.requesterSessionKey !== requester
+        ) {
           continue;
         }
-        if (visitor(entry) === true) {
+        if (visitor(pair.runId, pair.entry) === true) {
           return;
         }
-        if (visited.has(childSessionKey)) {
+        if (!childSessionKey || visited.has(childSessionKey)) {
           continue;
         }
         visited.add(childSessionKey);
@@ -228,7 +267,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       return activeDescendantCountBySessionKey.get(root) ?? 0;
     }
     let count = 0;
-    forEachDescendantRun(root, (entry) => {
+    forEachDescendantRun(root, (_runId, entry) => {
       if (isLiveUnendedSubagentRun(entry, now)) {
         count += 1;
       }
@@ -247,12 +286,13 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
   ): number => {
     const excludedRunId = options?.excludeRunId?.trim();
     let count = 0;
-    forEachDescendantRun(rootSessionKey, (entry) => {
-      if (entry.runId === excludedRunId) {
+    forEachDescendantRun(rootSessionKey, (runId, entry) => {
+      if (runId === excludedRunId) {
         return false;
       }
       const runPending = hasSubagentRunEnded(entry)
         ? typeof entry.cleanupCompletedAt !== "number" &&
+          !isRequesterConsumedCompletionSettled(entry) &&
           !(options?.treatSuspendedDeliveryAsSettled === true && isDeliverySuspended(entry))
         : isLiveUnendedSubagentRun(entry, now);
       if (runPending) {
@@ -296,7 +336,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
 
   const listDescendantRunsForRequester = (rootSessionKey: string): T[] => {
     const descendants: T[] = [];
-    forEachDescendantRun(rootSessionKey, (entry) => {
+    forEachDescendantRun(rootSessionKey, (_runId, entry) => {
       descendants.push(entry);
     });
     return descendants;
