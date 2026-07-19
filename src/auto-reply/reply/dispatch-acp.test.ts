@@ -1233,6 +1233,9 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Recent 2",
+        sentAtMs: now - 3_000,
+        messagePosition: 4,
+        messageCount: 7,
         messageId: "recent-2",
       },
       {
@@ -1240,6 +1243,9 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Recent 3",
+        sentAtMs: now - 2_000,
+        messagePosition: 5,
+        messageCount: 7,
         messageId: "recent-3",
       },
       {
@@ -1247,6 +1253,9 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Recent 4",
+        sentAtMs: now - 1_000,
+        messagePosition: 6,
+        messageCount: 7,
         messageId: "recent-4",
       },
       {
@@ -1254,6 +1263,9 @@ describe("tryDispatchAcpReply", () => {
         contentType: "image/png",
         kind: "image",
         sender: "Windows",
+        sentAtMs: now - 500,
+        messagePosition: 7,
+        messageCount: 7,
         messageId: "windows",
       },
     ]);
@@ -1381,6 +1393,9 @@ describe("tryDispatchAcpReply", () => {
           path: "/tmp/secret.png",
           contentType: "image/png",
           sender: "@alice",
+          sentAtMs: 1_700_000_000_000,
+          messagePosition: 1,
+          messageCount: 1,
           messageId: "msg-1",
         },
       ],
@@ -2898,7 +2913,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -2927,7 +2942,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -2957,9 +2972,9 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
-      messages: { tts: { enabled: true, auto: "tagged", mode: "final" } },
+      tts: { enabled: true, auto: "tagged", mode: "final" },
     });
 
     const { dispatcher } = createDispatcher();
@@ -2994,9 +3009,9 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 256 },
+        stream: { deliveryMode: "live" },
       },
-      messages: { tts: { enabled: true, auto: "tagged", mode: "final" } },
+      tts: { enabled: true, auto: "tagged", mode: "final" },
     });
 
     const { dispatcher } = createDispatcher();
@@ -3036,9 +3051,9 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 256 },
+        stream: { deliveryMode: "live" },
       },
-      messages: { tts: { enabled: true, auto: "tagged", mode: "final" } },
+      tts: { enabled: true, auto: "tagged", mode: "final" },
     });
 
     const { dispatcher } = createDispatcher();
@@ -3076,9 +3091,9 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 256 },
+        stream: { deliveryMode: "live" },
       },
-      messages: { tts: { enabled: true, auto: "tagged", mode: "final" } },
+      tts: { enabled: true, auto: "tagged", mode: "final" },
     });
 
     const { dispatcher } = createDispatcher();
@@ -3119,7 +3134,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3149,7 +3164,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3183,7 +3198,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3214,7 +3229,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3247,7 +3262,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3292,7 +3307,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3358,7 +3373,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3399,7 +3414,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 
@@ -3436,7 +3451,7 @@ describe("tryDispatchAcpReply", () => {
     const cfg = createAcpTestConfig({
       acp: {
         enabled: true,
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 64 },
+        stream: { deliveryMode: "live" },
       },
     });
 

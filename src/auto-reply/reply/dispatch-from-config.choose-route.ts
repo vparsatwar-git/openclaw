@@ -389,6 +389,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           queuedFinal: false,
           routedFinalCount: 0,
           deliveredMedia: false,
+          deliveredFinal: false,
+          deliveredFinalVisibleText: false,
         };
       }
       // Final-only transforms such as TTS still need delivery, but the block already
@@ -403,6 +405,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           queuedFinal: false,
           routedFinalCount: 0,
           deliveredMedia: false,
+          deliveredFinal: false,
+          deliveredFinalVisibleText: false,
         };
       }
     }

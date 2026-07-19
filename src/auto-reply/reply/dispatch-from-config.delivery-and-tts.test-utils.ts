@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -39,7 +40,6 @@ import {
 } from "./dispatch-from-config.test-harness.js";
 import { usesFullReplyRuntime, usesPublishedReplyRuntime } from "./reply-config-runtime-mode.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
-import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 beforeAll(globalBeforeAll0);
@@ -2125,7 +2125,6 @@ describe("dispatchReplyFromConfig", () => {
     expect(partialCallback).not.toHaveBeenCalled();
   });
 
-
   it("delivers media blocks with text stripped when captioned final TTS is active", async () => {
     setNoAbort();
     ttsMocks.state.statusSnapshot = {
@@ -2192,7 +2191,6 @@ describe("dispatchReplyFromConfig", () => {
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
   });
-
 
   it("strips text from tool-result media when captioned final TTS is active", async () => {
     setNoAbort();
@@ -2272,7 +2270,6 @@ describe("dispatchReplyFromConfig", () => {
     ) as ReplyPayload;
     expect(delivered.text).toBe("Searching...");
   });
-
 
   it("delivers accumulated block text when captioned final TTS media send fails", async () => {
     setNoAbort();
@@ -2425,8 +2422,8 @@ describe("dispatchReplyFromConfig", () => {
     mocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as { payload?: ReplyPayload };
       return params.payload?.mediaUrl
-        ? { ok: false as boolean, error: "media rejected", messageId: "" }
-        : { ok: true as boolean, messageId: "mock" };
+        ? { ok: false as boolean, delivered: false, error: "media rejected", messageId: "" }
+        : { ok: true as boolean, delivered: true, messageId: "mock" };
     });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -2458,7 +2455,6 @@ describe("dispatchReplyFromConfig", () => {
     expect(textFallback).toBeDefined();
   });
 
-
   it("delivers accumulated block text when captioned final TTS media route is hook-suppressed", async () => {
     setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
@@ -2472,10 +2468,11 @@ describe("dispatchReplyFromConfig", () => {
       return params.payload?.mediaUrl
         ? {
             ok: true as boolean,
+            delivered: false,
             suppressed: true as boolean,
             reason: "cancelled_by_reply_payload_sending_hook",
           }
-        : { ok: true as boolean, messageId: "mock" };
+        : { ok: true as boolean, delivered: true, messageId: "mock" };
     });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -2507,7 +2504,6 @@ describe("dispatchReplyFromConfig", () => {
     );
     expect(textFallback).toBeDefined();
   });
-
 
   it("delivers accumulated block text when captioned final is ordinary media-only", async () => {
     setNoAbort();
@@ -2550,6 +2546,5 @@ describe("dispatchReplyFromConfig", () => {
     );
     expect(blockTextDelivered).toBe(true);
   });
-
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
