@@ -1,6 +1,7 @@
 // Enqueues follow-up reply runs and schedules queue drains.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../../channels/chat-type.js";
+import { resolveGlobalDedupeCache } from "../../../infra/dedupe.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import {
   applyQueueDropPolicy,
@@ -14,11 +15,7 @@ import {
   resolveFollowupDeliveryContextKey,
   resolveFollowupReplyAnchor,
 } from "./drain.js";
-import {
-  peekRecentQueueMessageId,
-  recordRecentQueueMessageId,
-  resetRecentQueuedMessageIdDedupe,
-} from "./recent-message-ids.js";
+import { persistFollowupQueues } from "./persist.js";
 import { getExistingFollowupQueue, getFollowupQueue, trimSummaryElisionsToCap } from "./state.js";
 import {
   completeFollowupRunLifecycle,
@@ -29,6 +26,17 @@ import {
   type QueueDedupeMode,
   type QueueSettings,
 } from "./types.js";
+
+/**
+ * Keep queued message-id dedupe shared across bundled chunks so redeliveries
+ * are rejected no matter which chunk receives the enqueue call.
+ */
+const RECENT_QUEUE_MESSAGE_IDS_KEY = Symbol.for("openclaw.recentQueueMessageIds");
+
+const RECENT_QUEUE_MESSAGE_IDS = resolveGlobalDedupeCache(RECENT_QUEUE_MESSAGE_IDS_KEY, {
+  ttlMs: 5 * 60 * 1000,
+  maxSize: 10_000,
+});
 
 function followupRouteIdentityKey(run: FollowupRun): string {
   return JSON.stringify([
@@ -106,7 +114,7 @@ export function enqueueFollowupRun(
   }
   const queue = getFollowupQueue(key, settings);
   const recentMessageIdKey = dedupeMode !== "none" ? buildRecentMessageIdKey(run, key) : undefined;
-  if (recentMessageIdKey && peekRecentQueueMessageId(recentMessageIdKey)) {
+  if (recentMessageIdKey && RECENT_QUEUE_MESSAGE_IDS.peek(recentMessageIdKey)) {
     return false;
   }
 
@@ -192,8 +200,9 @@ export function enqueueFollowupRun(
   } else {
     queue.items.push(run);
   }
+  persistFollowupQueues();
   if (recentMessageIdKey) {
-    recordRecentQueueMessageId(run, recentMessageIdKey);
+    RECENT_QUEUE_MESSAGE_IDS.check(recentMessageIdKey);
   }
   if (runFollowup) {
     rememberFollowupDrainCallback(key, runFollowup);
@@ -213,6 +222,10 @@ export function getFollowupQueueDepth(key: string): number {
     return 0;
   }
   return countPendingQueueItems(queue.items, queue.inFlight);
+}
+
+function resetRecentQueuedMessageIdDedupe(): void {
+  RECENT_QUEUE_MESSAGE_IDS.clear();
 }
 
 if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
