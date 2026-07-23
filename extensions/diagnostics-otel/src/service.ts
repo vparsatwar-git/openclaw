@@ -219,8 +219,15 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
 
         sdk = new NodeSDK({
           resource,
-          ...(spanProcessors ? { spanProcessors } : traceExporter ? { traceExporter } : {}),
-          ...(metricReader ? { metricReader } : {}),
+          // OpenClaw owns exporter selection for every signal. Empty arrays prevent
+          // NodeSDK from re-enabling disabled signals from ambient OTEL_* variables.
+          logRecordProcessors: [],
+          ...(spanProcessors
+            ? { spanProcessors }
+            : traceExporter
+              ? { traceExporter }
+              : { spanProcessors: [] }),
+          metricReaders: metricReader ? [metricReader] : [],
           ...(sampleRate !== undefined
             ? {
                 sampler: new ParentBasedSampler({
