@@ -216,6 +216,15 @@ export function createTelegramTextSender(config: {
   };
 
   const createTextDelivery = (context: string) => {
+    type PendingDeliveredTextChunk = {
+      result: TelegramMessageLike;
+      messageId: string | number;
+      acceptedParams?: TelegramThreadScopedParams | TelegramRichMessageContextParams;
+      plainText: string;
+      reportChatId: string | number;
+      attemptedWithKeyboard: boolean;
+    };
+
     let lastMessageId = "";
     let lastChatId = chatId;
     let lastAcceptedParams:
@@ -225,40 +234,74 @@ export function createTelegramTextSender(config: {
     let acceptedReplyToMessageId: number | undefined;
     const messageIds: string[] = [];
     let sentChunkCount = 0;
+    let pending: PendingDeliveredTextChunk | undefined;
+
+    const flushPending = async (finalPart: boolean) => {
+      if (!pending) {
+        return;
+      }
+      const entry = pending;
+      pending = undefined;
+      let keyboardOnMessage = entry.attemptedWithKeyboard;
+      if (finalPart && replyMarkup && !entry.attemptedWithKeyboard) {
+        try {
+          await api.editMessageReplyMarkup(entry.reportChatId, Number(entry.messageId), {
+            reply_markup: replyMarkup,
+          });
+          keyboardOnMessage = true;
+        } catch (err) {
+          // The text already delivered; a lost keyboard is preferable to
+          // failing the whole outbound send after visible content landed.
+          sendLogger.warn(
+            `telegram ${context} keyboard retrofit after trailing empty-skip failed: ${formatErrorMessage(err)}`,
+          );
+        }
+      }
+      await reportDelivery(entry.messageId, entry.reportChatId, {
+        telegramDeliveredText: entry.plainText,
+        telegramHasInlineKeyboard: keyboardOnMessage,
+      });
+      await recordDeliveredPromptContext(
+        {
+          message: entry.result,
+          messageId: entry.messageId,
+          text: entry.plainText,
+          ...(entry.acceptedParams?.message_thread_id !== undefined
+            ? { messageThreadId: entry.acceptedParams.message_thread_id }
+            : {}),
+        },
+        finalPart,
+      );
+    };
 
     const record = async (params: {
       result: TelegramMessageLike;
       acceptedParams?: TelegramThreadScopedParams | TelegramRichMessageContextParams;
       plainText: string;
-      finalPart: boolean;
-      hasInlineKeyboard: boolean;
+      attemptedWithKeyboard: boolean;
     }) => {
       const messageId = resolveTelegramMessageIdOrThrow(params.result, context);
+      const reportChatId = params.result?.chat?.id ?? chatId;
       recordSentMessage(chatId, messageId, cfg);
-      await reportDelivery(messageId, params.result?.chat?.id ?? chatId, {
-        telegramDeliveredText: params.plainText,
-        telegramHasInlineKeyboard: params.hasInlineKeyboard,
-      });
-      await recordDeliveredPromptContext(
-        {
-          message: params.result,
-          messageId,
-          text: params.plainText,
-          ...(params.acceptedParams?.message_thread_id !== undefined
-            ? { messageThreadId: params.acceptedParams.message_thread_id }
-            : {}),
-        },
-        params.finalPart,
-      );
+      await flushPending(false);
+      pending = {
+        result: params.result,
+        messageId,
+        acceptedParams: params.acceptedParams,
+        plainText: params.plainText,
+        reportChatId,
+        attemptedWithKeyboard: params.attemptedWithKeyboard,
+      };
       lastMessageId = String(messageId);
-      lastChatId = String(params.result?.chat?.id ?? chatId);
+      lastChatId = String(reportChatId);
       lastAcceptedParams = params.acceptedParams;
       acceptedReplyToMessageId ??= resolveAcceptedReplyToMessageId(params.acceptedParams);
       messageIds.push(lastMessageId);
       sentChunkCount += 1;
     };
 
-    const finish = (operation: string): TelegramSendResult => {
+    const finish = async (operation: string): Promise<TelegramSendResult> => {
+      await flushPending(true);
       if (lastMessageId) {
         logTelegramOutboundSendOk({
           accountId: account.accountId,
@@ -285,7 +328,11 @@ export function createTelegramTextSender(config: {
       };
     };
 
-    return { record, finish };
+    return {
+      record,
+      finish,
+      abandon: () => flushPending(false),
+    };
   };
 
   const sendTelegramTextChunks = async (
@@ -294,43 +341,47 @@ export function createTelegramTextSender(config: {
     options: { replyToAlreadyUsed?: boolean } = {},
   ): Promise<TelegramSendResult> => {
     const delivery = createTextDelivery(context);
-    for (let index = 0; index < chunks.length; index += 1) {
-      const chunk = chunks[index];
-      if (!chunk) {
-        continue;
-      }
-      const finalPart = index === chunks.length - 1;
-      const sendParams = buildTextParams(
-        index,
-        chunks.length,
-        finalPart,
-        options.replyToAlreadyUsed === true,
-      );
-      let sent: Awaited<ReturnType<typeof sendTelegramTextChunk>>;
-      try {
-        sent = await sendTelegramTextChunk(chunk, sendParams);
-      } catch (err) {
-        if (!isTelegramEmptyContentError(err)) {
-          throw err;
-        }
-        if (chunk.htmlText && chunk.plainText.trim().length > 0) {
-          sent = await sendTelegramTextChunk({ plainText: chunk.plainText }, sendParams);
-        } else {
-          sendLogger.warn(
-            `telegram ${context} chunk rejected as empty content; skipping: ${formatErrorMessage(err)}`,
-          );
+    try {
+      for (let index = 0; index < chunks.length; index += 1) {
+        const chunk = chunks[index];
+        if (!chunk) {
           continue;
         }
+        const plannedFinalAttempt = index === chunks.length - 1;
+        const sendParams = buildTextParams(
+          index,
+          chunks.length,
+          plannedFinalAttempt,
+          options.replyToAlreadyUsed === true,
+        );
+        let sent: Awaited<ReturnType<typeof sendTelegramTextChunk>>;
+        try {
+          sent = await sendTelegramTextChunk(chunk, sendParams);
+        } catch (err) {
+          if (!isTelegramEmptyContentError(err)) {
+            throw err;
+          }
+          if (chunk.htmlText && chunk.plainText.trim().length > 0) {
+            sent = await sendTelegramTextChunk({ plainText: chunk.plainText }, sendParams);
+          } else {
+            sendLogger.warn(
+              `telegram ${context} chunk rejected as empty content; skipping: ${formatErrorMessage(err)}`,
+            );
+            continue;
+          }
+        }
+        await delivery.record({
+          result: sent.result,
+          acceptedParams: sent.acceptedParams,
+          plainText: chunk.plainText,
+          attemptedWithKeyboard: plannedFinalAttempt && Boolean(replyMarkup),
+        });
       }
-      await delivery.record({
-        result: sent.result,
-        acceptedParams: sent.acceptedParams,
-        plainText: chunk.plainText,
-        finalPart,
-        hasInlineKeyboard: finalPart && Boolean(replyMarkup),
-      });
+      return await delivery.finish("sendMessage");
+    } catch (err) {
+      await delivery.abandon();
+      throw err;
     }
-    return delivery.finish("sendMessage");
   };
 
   const buildChunkedTextPlan = (rawText: string, context: string): TelegramTextChunk[] => {
@@ -405,96 +456,101 @@ export function createTelegramTextSender(config: {
   ): Promise<TelegramSendResult> => {
     const richRawApi = getTelegramRichRawApi(api);
     const delivery = createTextDelivery(context);
-    for (let index = 0; index < chunks.length; index += 1) {
-      const chunk = chunks[index];
-      if (!chunk) {
-        continue;
-      }
-      const acceptedParams = buildRichTextParams(
-        index,
-        chunks.length,
-        index === chunks.length - 1,
-        options.replyToAlreadyUsed === true,
-      );
-      let result: TelegramMessageLike;
-      let recordedParams: TelegramThreadScopedParams | TelegramRichMessageContextParams | undefined;
-      if (isEmptyTelegramRichMessage(chunk.richMessage)) {
-        // Gate on the rich payload only: valid rich content (media/divider HTML)
-        // can have an empty plain projection and must still send.
-        sendLogger.warn("telegram richMessage chunk rendered empty; skipping");
-        continue;
-      }
-      try {
-        warnTelegramRichBlocksDegradations({
-          context: "richMessage",
-          reasons: chunk.degradationReasons,
-          warn: (message) => sendLogger.warn(message),
-        });
-        const richResult = await withTelegramNativeQuoteFallback<TelegramMessageLike>({
-          label: "richMessage",
-          requestParams: acceptedParams ?? {},
-          removeNativeQuoteParam: removeTelegramRichNativeQuoteParam,
-          request: (effectiveParams, retryLabel) =>
-            requestWithChatNotFound(
-              () =>
-                richRawApi.sendRichMessage({
-                  chat_id: chatId,
-                  rich_message: chunk.richMessage,
-                  ...effectiveParams,
-                  ...(opts.silent === true ? { disable_notification: true } : {}),
-                }),
-              retryLabel,
-            ),
-        });
-        result = richResult.result;
-        recordedParams = toTelegramRichMessageContextParams(richResult.acceptedParams);
-      } catch (err) {
-        const fallbackPlan = buildTelegramPlainFallbackPlan({
-          plainText: chunk.plainText,
-          err,
-          context: "richMessage",
-          warn: (message) => sendLogger.warn(message),
-        });
-        if (!fallbackPlan) {
-          throw err;
+    try {
+      for (let index = 0; index < chunks.length; index += 1) {
+        const chunk = chunks[index];
+        if (!chunk) {
+          continue;
         }
-        const fallbackChunks = fallbackPlan.chunks;
-        const fallbackReplyChunkCount = Math.max(chunks.length, fallbackChunks.length);
-        for (let fallbackIndex = 0; fallbackIndex < fallbackChunks.length; fallbackIndex += 1) {
-          const fallbackText = fallbackChunks[fallbackIndex] ?? "";
-          const fallbackReplyIndex = chunks.length === 1 ? fallbackIndex : index;
-          const fallbackParams = buildTextParams(
-            fallbackReplyIndex,
-            fallbackReplyChunkCount,
-            index === chunks.length - 1 && fallbackIndex === fallbackChunks.length - 1,
-            options.replyToAlreadyUsed === true,
-          );
-          const plainResult = await sendTelegramTextChunk(
-            { plainText: fallbackText },
-            fallbackParams,
-          );
-          const finalPart =
-            index === chunks.length - 1 && fallbackIndex === fallbackChunks.length - 1;
-          await delivery.record({
-            result: plainResult.result,
-            acceptedParams: plainResult.acceptedParams,
-            plainText: fallbackText,
-            finalPart,
-            hasInlineKeyboard: finalPart && Boolean(replyMarkup),
+        const acceptedParams = buildRichTextParams(
+          index,
+          chunks.length,
+          index === chunks.length - 1,
+          options.replyToAlreadyUsed === true,
+        );
+        let result: TelegramMessageLike;
+        let recordedParams:
+          | TelegramThreadScopedParams
+          | TelegramRichMessageContextParams
+          | undefined;
+        if (isEmptyTelegramRichMessage(chunk.richMessage)) {
+          // Gate on the rich payload only: valid rich content (media/divider HTML)
+          // can have an empty plain projection and must still send.
+          sendLogger.warn("telegram richMessage chunk rendered empty; skipping");
+          continue;
+        }
+        try {
+          warnTelegramRichBlocksDegradations({
+            context: "richMessage",
+            reasons: chunk.degradationReasons,
+            warn: (message) => sendLogger.warn(message),
           });
+          const richResult = await withTelegramNativeQuoteFallback<TelegramMessageLike>({
+            label: "richMessage",
+            requestParams: acceptedParams ?? {},
+            removeNativeQuoteParam: removeTelegramRichNativeQuoteParam,
+            request: (effectiveParams, retryLabel) =>
+              requestWithChatNotFound(
+                () =>
+                  richRawApi.sendRichMessage({
+                    chat_id: chatId,
+                    rich_message: chunk.richMessage,
+                    ...effectiveParams,
+                    ...(opts.silent === true ? { disable_notification: true } : {}),
+                  }),
+                retryLabel,
+              ),
+          });
+          result = richResult.result;
+          recordedParams = toTelegramRichMessageContextParams(richResult.acceptedParams);
+        } catch (err) {
+          const fallbackPlan = buildTelegramPlainFallbackPlan({
+            plainText: chunk.plainText,
+            err,
+            context: "richMessage",
+            warn: (message) => sendLogger.warn(message),
+          });
+          if (!fallbackPlan) {
+            throw err;
+          }
+          const fallbackChunks = fallbackPlan.chunks;
+          const fallbackReplyChunkCount = Math.max(chunks.length, fallbackChunks.length);
+          for (let fallbackIndex = 0; fallbackIndex < fallbackChunks.length; fallbackIndex += 1) {
+            const fallbackText = fallbackChunks[fallbackIndex] ?? "";
+            const fallbackReplyIndex = chunks.length === 1 ? fallbackIndex : index;
+            const plannedFinalAttempt =
+              index === chunks.length - 1 && fallbackIndex === fallbackChunks.length - 1;
+            const fallbackParams = buildTextParams(
+              fallbackReplyIndex,
+              fallbackReplyChunkCount,
+              plannedFinalAttempt,
+              options.replyToAlreadyUsed === true,
+            );
+            const plainResult = await sendTelegramTextChunk(
+              { plainText: fallbackText },
+              fallbackParams,
+            );
+            await delivery.record({
+              result: plainResult.result,
+              acceptedParams: plainResult.acceptedParams,
+              plainText: fallbackText,
+              attemptedWithKeyboard: plannedFinalAttempt && Boolean(replyMarkup),
+            });
+          }
+          continue;
         }
-        continue;
+        await delivery.record({
+          result,
+          acceptedParams: recordedParams,
+          plainText: chunk.plainText,
+          attemptedWithKeyboard: index === chunks.length - 1 && Boolean(replyMarkup),
+        });
       }
-      const finalPart = index === chunks.length - 1;
-      await delivery.record({
-        result,
-        acceptedParams: recordedParams,
-        plainText: chunk.plainText,
-        finalPart,
-        hasInlineKeyboard: finalPart && Boolean(replyMarkup),
-      });
+      return await delivery.finish("sendRichMessage");
+    } catch (err) {
+      await delivery.abandon();
+      throw err;
     }
-    return delivery.finish("sendRichMessage");
   };
 
   return { sendChunkedText };
