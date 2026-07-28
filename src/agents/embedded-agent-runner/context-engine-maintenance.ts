@@ -42,7 +42,6 @@ import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.j
 import { resolveRuntimeTranscriptReadTarget } from "./transcript-runtime-state.js";
 
 const TURN_MAINTENANCE_TASK_LABEL = "Context engine turn maintenance";
-const TURN_MAINTENANCE_TASK_TASK = "Deferred context-engine maintenance after turn.";
 const TURN_MAINTENANCE_LANE_PREFIX = "context-engine-turn-maintenance:";
 const TURN_MAINTENANCE_LONG_WAIT_MS = 10_000;
 const DEFERRED_TURN_MAINTENANCE_ABORT_STATE_KEY = Symbol.for(
@@ -261,7 +260,7 @@ function buildTurnMaintenanceTaskDescriptor(params: {
     scopeKind: "session",
     runId,
     label: TURN_MAINTENANCE_TASK_LABEL,
-    task: TURN_MAINTENANCE_TASK_TASK,
+    task: "Deferred context-engine maintenance after turn.",
     notifyPolicy: params.notifyPolicy ?? "silent",
     // Fast maintenance stays silent and must not create a one-task flow.
     // Long-running and failed workers promote it to pending before notifying.
@@ -599,8 +598,7 @@ function scheduleDeferredTurnMaintenance(
   );
 
   const schedulerAbort = createDeferredTurnMaintenanceAbortSignal();
-  // Register before enqueue so authoritative maintenance cannot reclaim queued
-  // work; process exit drops this ownership while the durable task remains.
+  // Register before enqueue; process exit drops ownership while the durable task remains.
   const releaseProcessOwner = registerProcessOwnedTaskId(task.taskId);
   let runPromise: Promise<void>;
   try {
