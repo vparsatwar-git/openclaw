@@ -28,6 +28,7 @@ import {
   readProviderTextResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { retryOpenAiEmbeddingTokenExpiredOnce } from "./embedding-auth-retry.js";
 import type { OpenAiEmbeddingClient } from "./embedding-provider.js";
 
 type OpenAiBatchRequest = {
@@ -62,28 +63,33 @@ async function submitOpenAiBatch(params: {
   requests: OpenAiBatchRequest[];
   agentId: string;
 }): Promise<OpenAiBatchStatus> {
-  const baseUrl = normalizeBatchBaseUrl(params.openAi);
-  const inputFileId = await uploadBatchJsonlFile({
+  return await retryOpenAiEmbeddingTokenExpiredOnce({
     client: params.openAi,
-    requests: params.requests,
-    errorPrefix: "openai batch file upload failed",
-  });
+    run: async () => {
+      const baseUrl = normalizeBatchBaseUrl(params.openAi);
+      const inputFileId = await uploadBatchJsonlFile({
+        client: params.openAi,
+        requests: params.requests,
+        errorPrefix: "openai batch file upload failed",
+      });
 
-  return await postJsonWithRetry<OpenAiBatchStatus>({
-    url: `${baseUrl}/batches`,
-    headers: buildBatchHeaders(params.openAi, { json: true }),
-    ssrfPolicy: params.openAi.ssrfPolicy,
-    fetchImpl: params.openAi.fetchImpl,
-    body: {
-      input_file_id: inputFileId,
-      endpoint: OPENAI_BATCH_ENDPOINT,
-      completion_window: OPENAI_BATCH_COMPLETION_WINDOW,
-      metadata: {
-        source: "openclaw-memory",
-        agent: params.agentId,
-      },
+      return await postJsonWithRetry<OpenAiBatchStatus>({
+        url: `${baseUrl}/batches`,
+        headers: buildBatchHeaders(params.openAi, { json: true }),
+        ssrfPolicy: params.openAi.ssrfPolicy,
+        fetchImpl: params.openAi.fetchImpl,
+        body: {
+          input_file_id: inputFileId,
+          endpoint: OPENAI_BATCH_ENDPOINT,
+          completion_window: OPENAI_BATCH_COMPLETION_WINDOW,
+          metadata: {
+            source: "openclaw-memory",
+            agent: params.agentId,
+          },
+        },
+        errorPrefix: "openai batch create failed",
+      });
     },
-    errorPrefix: "openai batch create failed",
   });
 }
 
@@ -136,17 +142,22 @@ async function fetchOpenAiBatchResource<T>(params: {
   label: string;
   parse: (res: Response) => Promise<T>;
 }): Promise<T> {
-  const baseUrl = normalizeBatchBaseUrl(params.openAi);
-  return await withRemoteHttpResponse({
-    url: `${baseUrl}${params.path}`,
-    ssrfPolicy: params.openAi.ssrfPolicy,
-    fetchImpl: params.openAi.fetchImpl,
-    init: {
-      headers: buildBatchHeaders(params.openAi, { json: true }),
-    },
-    onResponse: async (res) => {
-      await assertOkOrThrowProviderError(res, params.label);
-      return await params.parse(res);
+  return await retryOpenAiEmbeddingTokenExpiredOnce({
+    client: params.openAi,
+    run: async () => {
+      const baseUrl = normalizeBatchBaseUrl(params.openAi);
+      return await withRemoteHttpResponse({
+        url: `${baseUrl}${params.path}`,
+        ssrfPolicy: params.openAi.ssrfPolicy,
+        fetchImpl: params.openAi.fetchImpl,
+        init: {
+          headers: buildBatchHeaders(params.openAi, { json: true }),
+        },
+        onResponse: async (res) => {
+          await assertOkOrThrowProviderError(res, params.label);
+          return await params.parse(res);
+        },
+      });
     },
   });
 }

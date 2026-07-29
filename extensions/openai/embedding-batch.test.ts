@@ -55,6 +55,23 @@ function parseStringBody(init: RequestInit | undefined): unknown {
   return JSON.parse(init.body) as unknown;
 }
 
+function resolveAuthorizationHeader(init: RequestInit | undefined): string | undefined {
+  const headers = init?.headers;
+  if (!headers) {
+    return undefined;
+  }
+  if (headers instanceof Headers) {
+    return headers.get("Authorization") ?? undefined;
+  }
+  if (Array.isArray(headers)) {
+    const match = headers.find(([key]) => key.toLowerCase() === "authorization");
+    return typeof match?.[1] === "string" ? match[1] : undefined;
+  }
+  const record = headers as Record<string, unknown>;
+  const value = record.Authorization ?? record.authorization;
+  return typeof value === "string" ? value : undefined;
+}
+
 async function listenLoopbackServer(server: ReturnType<typeof createServer>): Promise<number> {
   return await new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -342,6 +359,84 @@ describe("OpenAI embedding batch output", () => {
       ["2", [3]],
       ["3", [4]],
     ]);
+  });
+
+  it("refreshes and retries once on 401 token_expired during batch submission", async () => {
+    const requests: Parameters<typeof runOpenAiEmbeddingBatches>[0]["requests"] = [
+      {
+        custom_id: "0",
+        method: "POST",
+        url: "/v1/embeddings",
+        body: {
+          model: "text-embedding-3-small",
+          input: "payload-0",
+        },
+      },
+    ];
+    const outputByFileId = new Map<string, string>();
+    const openAi = {
+      baseUrl: "https://openai-compatible.example/v1",
+      headers: { Authorization: "Bearer stale" },
+      model: "text-embedding-3-small",
+      refreshClient: vi.fn(async () => {
+        openAi.headers = { Authorization: "Bearer fresh" };
+        return openAi;
+      }),
+    };
+    let fileUploaded = false;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = fetchInputUrl(input);
+      const auth = resolveAuthorizationHeader(init);
+      if (url.endsWith("/files") && init?.method === "POST") {
+        if (!fileUploaded && auth === "Bearer stale") {
+          return jsonResponse(
+            {
+              error: {
+                code: "token_expired",
+                message: "expired token",
+              },
+            },
+            401,
+          );
+        }
+        fileUploaded = true;
+        return jsonResponse({ id: "file-0" });
+      }
+      if (url.endsWith("/batches") && init?.method === "POST") {
+        outputByFileId.set(
+          "output-0",
+          JSON.stringify({
+            custom_id: "0",
+            response: {
+              status_code: 200,
+              body: { data: [{ embedding: [1] }] },
+            },
+          }),
+        );
+        return jsonResponse({ id: "batch-0", status: "completed", output_file_id: "output-0" });
+      }
+      if (url.endsWith("/files/output-0/content")) {
+        return new Response(outputByFileId.get("output-0") ?? "", { status: 200 });
+      }
+      return new Response("unexpected request", { status: 500 });
+    });
+    openAi.fetchImpl = fetchImpl;
+
+    const byCustomId = await runOpenAiEmbeddingBatches({
+      openAi,
+      agentId: "main",
+      requests,
+      wait: true,
+      concurrency: 1,
+      pollIntervalMs: 1000,
+      timeoutMs: 60_000,
+    });
+
+    expect(openAi.refreshClient).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(fetchImpl.mock.calls[0]?.[1]).toBeDefined();
+    expect(resolveAuthorizationHeader(fetchImpl.mock.calls[0]?.[1])).toBe("Bearer stale");
+    expect(resolveAuthorizationHeader(fetchImpl.mock.calls[1]?.[1])).toBe("Bearer fresh");
+    expect([...byCustomId.entries()]).toEqual([["0", [1]]]);
   });
 
   it("bounds batch status success body via readProviderJsonResponse", async () => {
