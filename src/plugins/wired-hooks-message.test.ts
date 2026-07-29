@@ -1,11 +1,12 @@
 /**
- * Test: message_sending & message_sent hook wiring
+ * Test: message and reaction hook wiring
  *
  * Tests the hook runner methods directly since outbound delivery is deeply integrated.
  */
 import { describe, expect, it, vi } from "vitest";
 import { createHookRunnerWithRegistry } from "./hooks.test-helpers.js";
 import type {
+  PluginHookHandlerMap,
   PluginHookMessageSendingEvent,
   PluginHookMessageSendingResult,
   PluginHookMessageSentEvent,
@@ -158,5 +159,30 @@ describe("message_sent hook runner", () => {
       event,
       channelCtx: demoChannelCtx,
     });
+  });
+});
+
+describe("reaction_received hook runner", () => {
+  it("invokes registered hooks with the minimal reaction envelope", async () => {
+    const handler = vi.fn();
+    const { runner } = createHookRunnerWithRegistry([{ hookName: "reaction_received", handler }]);
+    const event = {
+      messageId: "42",
+      threadId: 99,
+      action: "added",
+      emoji: "🔥",
+      actorId: "9",
+    } satisfies Parameters<PluginHookHandlerMap["reaction_received"]>[0];
+    const ctx = {
+      channelId: "telegram",
+      accountId: "default",
+      conversationId: "-100123",
+      sessionKey: "agent:main:telegram:group:-100123:topic:99",
+    } satisfies Parameters<PluginHookHandlerMap["reaction_received"]>[1];
+
+    await runner.runReactionReceived(event, ctx);
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledWith(event, ctx);
   });
 });

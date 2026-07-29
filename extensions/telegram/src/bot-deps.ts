@@ -34,6 +34,7 @@ import {
   resolveTelegramLegacyApproval,
 } from "./exec-approval-resolver.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
+import { emitTelegramReactionReceivedHook } from "./reaction-hooks.js";
 import { editMessageTelegram } from "./send.js";
 import { wasSentByBot } from "./sent-message-cache.js";
 
@@ -53,6 +54,7 @@ export type TelegramBotDeps = {
   readChannelAllowFromStore: typeof readChannelAllowFromStore;
   upsertChannelPairingRequest: typeof upsertChannelPairingRequest;
   enqueueSystemEvent: typeof enqueueSystemEvent;
+  emitReactionReceived?: typeof emitTelegramReactionReceivedHook;
   dispatchReplyWithBufferedBlockDispatcher: typeof dispatchReplyWithBufferedBlockDispatcher;
   loadWebMedia?: typeof loadWebMedia;
   buildModelsProviderData: typeof buildModelsProviderData;
@@ -115,6 +117,9 @@ export const defaultTelegramBotDeps: TelegramBotDeps = {
   },
   get enqueueSystemEvent() {
     return enqueueSystemEvent;
+  },
+  get emitReactionReceived() {
+    return emitTelegramReactionReceivedHook;
   },
   get dispatchReplyWithBufferedBlockDispatcher() {
     return dispatchReplyWithBufferedBlockDispatcher;

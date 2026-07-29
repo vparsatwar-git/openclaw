@@ -203,8 +203,10 @@ import {
   isTelegramEditTargetMissingError,
   isTelegramMessageHasNoTextError,
 } from "./network-errors.js";
+import { parseTelegramMessageThreadId } from "./outbound-params.js";
 import { resolveCompleteTelegramPromptContextProjectionIds } from "./prompt-context-projection.js";
 import { resolveTelegramPromptMediaPath } from "./prompt-media-path.js";
+import { emitTelegramReactionReceivedHook } from "./reaction-hooks.js";
 import { buildInlineKeyboard } from "./send.js";
 import { buildTelegramSessionTranscriptPromptEntries } from "./session-transcript-context.js";
 
@@ -2328,12 +2330,48 @@ export const registerTelegramHandlers = ({
         );
         return;
       }
+
+      const oldEmojiReactions = reaction.old_reaction.filter(
+        (r): r is ReactionTypeEmoji => r.type === "emoji",
+      );
+      const newEmojiReactions = reaction.new_reaction.filter(
+        (r): r is ReactionTypeEmoji => r.type === "emoji",
+      );
+      const oldEmojis = new Set(oldEmojiReactions.map((r) => r.emoji));
+      const newEmojis = new Set(newEmojiReactions.map((r) => r.emoji));
+      const addedReactions = newEmojiReactions.filter((r) => !oldEmojis.has(r.emoji));
+      const removedReactions = oldEmojiReactions.filter((r) => !newEmojis.has(r.emoji));
+      if (addedReactions.length === 0 && removedReactions.length === 0) {
+        return;
+      }
+
+      let recoveredThreadId: number | undefined;
+      if (isForum) {
+        const cachedMessage = await messageCache.get({
+          accountId,
+          chatId,
+          messageId: String(messageId),
+        });
+        recoveredThreadId = parseTelegramMessageThreadId(cachedMessage?.threadId);
+        if (recoveredThreadId === undefined) {
+          // A reaction update has no wire thread id. Unknown cache state is not General;
+          // guessing topic 1 would authorize and enqueue against the wrong session.
+          runtime.log?.(
+            warn(
+              `telegram: skipped forum reaction account=${accountId} chat=${chatId} message=${messageId} thread-context-unavailable`,
+            ),
+          );
+          return;
+        }
+      }
+
       const eventAuthContext = await resolveTelegramEventAuthorizationContext({
         cfg: authorizationCfg,
         chatId,
         isGroup,
         isForum,
         senderId,
+        messageThreadId: recoveredThreadId,
       });
       const senderAuthorization = await authorizeTelegramEventSender({
         chatId,
@@ -2363,63 +2401,85 @@ export const registerTelegramHandlers = ({
         }
       }
 
-      // Detect added reactions.
-      const oldEmojis = new Set(
-        reaction.old_reaction
-          .filter((r): r is ReactionTypeEmoji => r.type === "emoji")
-          .map((r) => r.emoji),
-      );
-      const addedReactions = reaction.new_reaction
-        .filter((r): r is ReactionTypeEmoji => r.type === "emoji")
-        .filter((r) => !oldEmojis.has(r.emoji));
-
-      if (addedReactions.length === 0) {
-        return;
+      const resolvedThreadId = eventAuthContext.resolvedThreadId;
+      let sessionKey: string;
+      if (isForum) {
+        sessionKey = resolveTelegramConversationRoute({
+          cfg: eventAuthContext.cfg,
+          accountId,
+          chatId,
+          isGroup,
+          resolvedThreadId,
+          replyThreadId: resolvedThreadId,
+          senderId,
+          topicAgentId: eventAuthContext.topicConfig?.agentId,
+        }).route.sessionKey;
+      } else {
+        const peerId = isGroup
+          ? buildTelegramGroupPeerId(chatId, resolvedThreadId)
+          : String(chatId);
+        const parentPeer = buildTelegramParentPeer({ isGroup, resolvedThreadId, chatId });
+        // Preserve the established non-forum session routing contract.
+        sessionKey = resolveAgentRoute({
+          cfg: eventAuthContext.cfg,
+          channel: "telegram",
+          accountId,
+          peer: { kind: isGroup ? "group" : "direct", id: peerId },
+          parentPeer,
+        }).sessionKey;
       }
-
-      // Build sender label.
-      const senderName = user
-        ? [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || user.username
-        : undefined;
-      const senderUsernameLabel = user?.username ? `@${user.username}` : undefined;
-      let senderLabel = senderName;
-      if (senderName && senderUsernameLabel) {
-        senderLabel = `${senderName} (${senderUsernameLabel})`;
-      } else if (!senderName && senderUsernameLabel) {
-        senderLabel = senderUsernameLabel;
-      }
-      if (!senderLabel && user?.id) {
-        senderLabel = `id:${user.id}`;
-      }
-      senderLabel = senderLabel || "unknown";
-
-      // Reactions target a specific message_id; the Telegram Bot API does not include
-      // message_thread_id on MessageReactionUpdated, so we route to the chat-level
-      // session (forum topic routing is not available for reactions).
-      const resolvedThreadId = isForum
-        ? resolveTelegramForumThreadId({ isForum, messageThreadId: undefined })
-        : undefined;
-      const peerId = isGroup ? buildTelegramGroupPeerId(chatId, resolvedThreadId) : String(chatId);
-      const parentPeer = buildTelegramParentPeer({ isGroup, resolvedThreadId, chatId });
-      // Fresh config for bindings lookup; other routing inputs are payload-derived.
-      const route = resolveAgentRoute({
-        cfg: eventAuthContext.cfg,
-        channel: "telegram",
-        accountId,
-        peer: { kind: isGroup ? "group" : "direct", id: peerId },
-        parentPeer,
-      });
-      const sessionKey = route.sessionKey;
 
       // Enqueue system event for each added reaction.
-      for (const r of addedReactions) {
-        const emoji = r.emoji;
-        const text = `Telegram reaction added: ${emoji} by ${senderLabel} on msg ${messageId}`;
-        telegramDeps.enqueueSystemEvent(text, {
-          sessionKey,
-          contextKey: `telegram:reaction:add:${chatId}:${messageId}:${user?.id ?? "anon"}:${emoji}`,
-        });
-        logVerbose(`telegram: reaction event enqueued: ${text}`);
+      if (addedReactions.length > 0) {
+        const senderName = user
+          ? [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || user.username
+          : undefined;
+        const senderUsernameLabel = user?.username ? `@${user.username}` : undefined;
+        let senderLabel = senderName;
+        if (senderName && senderUsernameLabel) {
+          senderLabel = `${senderName} (${senderUsernameLabel})`;
+        } else if (!senderName && senderUsernameLabel) {
+          senderLabel = senderUsernameLabel;
+        }
+        if (!senderLabel && user?.id) {
+          senderLabel = `id:${user.id}`;
+        }
+        senderLabel = senderLabel || "unknown";
+
+        for (const reactionAdded of addedReactions) {
+          const emoji = reactionAdded.emoji;
+          const text = `Telegram reaction added: ${emoji} by ${senderLabel} on msg ${messageId}`;
+          telegramDeps.enqueueSystemEvent(text, {
+            sessionKey,
+            contextKey: `telegram:reaction:add:${chatId}:${messageId}:${user?.id ?? "anon"}:${emoji}`,
+          });
+          logVerbose(`telegram: reaction event enqueued: ${text}`);
+        }
+      }
+
+      const emitReactionReceived =
+        telegramDeps.emitReactionReceived ?? emitTelegramReactionReceivedHook;
+      for (const [action, reactions] of [
+        ["added", addedReactions],
+        ["removed", removedReactions],
+      ] as const) {
+        for (const reactionDelta of reactions) {
+          emitReactionReceived({
+            event: {
+              messageId: String(messageId),
+              ...(resolvedThreadId === undefined ? {} : { threadId: resolvedThreadId }),
+              action,
+              emoji: reactionDelta.emoji,
+              ...(senderId ? { actorId: senderId } : {}),
+            },
+            ctx: {
+              channelId: "telegram",
+              accountId,
+              conversationId: String(chatId),
+              sessionKey,
+            },
+          });
+        }
       }
     } catch (err) {
       runtime.error?.(danger(`telegram reaction handler failed: ${String(err)}`));

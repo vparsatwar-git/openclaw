@@ -39,6 +39,7 @@ const {
   dispatchReplyWithBufferedBlockDispatcher,
   editMessageReplyMarkupSpy,
   editMessageTextSpy,
+  emitReactionReceivedSpy,
   enqueueSystemEventSpy,
   getFileSpy,
   getChatSpy,
@@ -356,6 +357,52 @@ function systemEventOptions(index = 0) {
     mockArg(enqueueSystemEventSpy as unknown as MockCallSource, index, 1, "system event options"),
     "system event options",
   );
+}
+
+function reactionHookPayload(index = 0) {
+  return requireRecord(
+    mockArg(
+      emitReactionReceivedSpy as unknown as MockCallSource,
+      index,
+      0,
+      "reaction received hook",
+    ),
+    "reaction received hook",
+  );
+}
+
+async function seedForumReactionTarget(params: {
+  chatId: number;
+  messageId: number;
+  threadId?: number;
+  updateId: number;
+}) {
+  const handler = getOnHandler("message") as (ctx: Record<string, unknown>) => Promise<void>;
+  await handler({
+    update: { update_id: params.updateId },
+    message: {
+      chat: {
+        id: params.chatId,
+        type: "supergroup",
+        title: "Private forum title",
+        is_forum: true,
+      },
+      from: {
+        id: 71,
+        is_bot: false,
+        first_name: "Cache",
+        last_name: "Seeder",
+        username: "cache_seeder",
+      },
+      text: "cache seed",
+      date: 1736380700,
+      message_id: params.messageId,
+      is_topic_message: params.threadId !== undefined,
+      ...(params.threadId === undefined ? {} : { message_thread_id: params.threadId }),
+    },
+    me: { id: 999, username: "openclaw_bot" },
+    getFile: async () => ({ download: async () => new Uint8Array() }),
+  });
 }
 
 const ORIGINAL_TZ = process.env.TZ;
@@ -6785,9 +6832,10 @@ describe("createTelegramBot", () => {
     expect(enqueueSystemEventSpy).not.toHaveBeenCalled();
   });
 
-  it("skips reaction removal (only processes added reactions)", async () => {
+  it("emits a removal hook without enqueuing a system event", async () => {
     onSpy.mockClear();
     enqueueSystemEventSpy.mockClear();
+    emitReactionReceivedSpy.mockClear();
 
     loadConfig.mockReturnValue({
       channels: {
@@ -6813,6 +6861,21 @@ describe("createTelegramBot", () => {
     });
 
     expect(enqueueSystemEventSpy).not.toHaveBeenCalled();
+    expect(emitReactionReceivedSpy).toHaveBeenCalledTimes(1);
+    expect(reactionHookPayload()).toStrictEqual({
+      event: {
+        messageId: "42",
+        action: "removed",
+        emoji: THUMBS_UP_EMOJI,
+        actorId: "9",
+      },
+      ctx: {
+        channelId: "telegram",
+        accountId: "default",
+        conversationId: "1234",
+        sessionKey: expect.any(String),
+      },
+    });
   });
 
   it("enqueues one event per added emoji reaction", async () => {
@@ -6853,29 +6916,57 @@ describe("createTelegramBot", () => {
     ]);
   });
 
-  it("routes forum group reactions to the general topic (thread id not available on reactions)", async () => {
+  it("recovers a non-General forum topic before authorization and routes the reaction there", async () => {
     onSpy.mockClear();
     enqueueSystemEventSpy.mockClear();
+    emitReactionReceivedSpy.mockClear();
 
-    loadConfig.mockReturnValue({
+    const chatId = -1005678;
+    const messageId = 100;
+    const config = {
       channels: {
-        telegram: { dmPolicy: "open", reactionNotifications: "all" },
+        telegram: {
+          dmPolicy: "open",
+          groupPolicy: "open",
+          reactionNotifications: "all",
+          groups: {
+            [String(chatId)]: {
+              requireMention: true,
+              topics: {
+                "1": { enabled: false },
+                "99": { enabled: true, agentId: "topic-agent" },
+              },
+            },
+          },
+        },
       },
-    });
+    } satisfies OpenClawConfig;
+    loadConfig.mockReturnValue(config);
 
-    createTelegramBot({ token: "tok" });
+    createTelegramBot({ token: "tok", config });
+    await seedForumReactionTarget({
+      chatId,
+      messageId,
+      threadId: 99,
+      updateId: 505,
+    });
+    enqueueSystemEventSpy.mockClear();
+    emitReactionReceivedSpy.mockClear();
     const handler = getOnHandler("message_reaction") as (
       ctx: Record<string, unknown>,
     ) => Promise<void>;
 
-    // MessageReactionUpdated does not include message_thread_id in the Bot API,
-    // so forum reactions always route to the general topic (1).
     await handler({
-      update: { update_id: 505 },
+      update: { update_id: 506 },
       messageReaction: {
-        chat: { id: 5678, type: "supergroup", is_forum: true },
-        message_id: 100,
-        user: { id: 10, first_name: "Bob", username: "bob_user" },
+        chat: { id: chatId, type: "supergroup", title: "Secret forum", is_forum: true },
+        message_id: messageId,
+        user: {
+          id: 10,
+          first_name: "Bob",
+          last_name: "Private",
+          username: "bob_user",
+        },
         date: 1736380800,
         old_reaction: [],
         new_reaction: [{ type: "emoji", emoji: FIRE_EMOJI }],
@@ -6884,33 +6975,144 @@ describe("createTelegramBot", () => {
 
     expect(enqueueSystemEventSpy).toHaveBeenCalledTimes(1);
     expect(firstSystemEventArg(0)).toBe(
-      `Telegram reaction added: ${FIRE_EMOJI} by Bob (@bob_user) on msg 100`,
+      `Telegram reaction added: ${FIRE_EMOJI} by Bob Private (@bob_user) on msg 100`,
     );
-    expect(String(systemEventOptions().sessionKey)).toContain("telegram:group:5678:topic:1");
-    expect(String(systemEventOptions().contextKey)).toContain("telegram:reaction:add:5678:100:10");
-  });
-
-  it("uses correct session key for forum group reactions in general topic", async () => {
-    onSpy.mockClear();
-    enqueueSystemEventSpy.mockClear();
-
-    loadConfig.mockReturnValue({
-      channels: {
-        telegram: { dmPolicy: "open", reactionNotifications: "all" },
+    const sessionKey = String(systemEventOptions().sessionKey);
+    expect(sessionKey).toContain("agent:topic-agent:");
+    expect(sessionKey).toContain(`telegram:group:${chatId}:topic:99`);
+    expect(String(systemEventOptions().contextKey)).toContain(
+      `telegram:reaction:add:${chatId}:${messageId}:10`,
+    );
+    expect(emitReactionReceivedSpy).toHaveBeenCalledTimes(1);
+    expect(reactionHookPayload()).toStrictEqual({
+      event: {
+        messageId: String(messageId),
+        threadId: 99,
+        action: "added",
+        emoji: FIRE_EMOJI,
+        actorId: "10",
+      },
+      ctx: {
+        channelId: "telegram",
+        accountId: "default",
+        conversationId: String(chatId),
+        sessionKey,
       },
     });
+    const serializedHook = JSON.stringify(reactionHookPayload());
+    for (const excluded of [
+      "Secret forum",
+      "Private forum title",
+      "Bob",
+      "Private",
+      "bob_user",
+      "cache_seeder",
+      "old_reaction",
+      "new_reaction",
+      "update_id",
+      "date",
+    ]) {
+      expect(serializedHook).not.toContain(excluded);
+    }
+  });
 
-    createTelegramBot({ token: "tok" });
+  it("skips a forum reaction with unavailable thread context and emits a bounded warning", async () => {
+    onSpy.mockClear();
+    enqueueSystemEventSpy.mockClear();
+    emitReactionReceivedSpy.mockClear();
+    const runtimeLog = vi.fn();
+    const chatId = -1006789;
+    const messageId = 101;
+
+    const config = {
+      channels: {
+        telegram: {
+          dmPolicy: "open",
+          groupPolicy: "open",
+          reactionNotifications: "all",
+          groups: { "*": { requireMention: false } },
+        },
+      },
+    } satisfies OpenClawConfig;
+    loadConfig.mockReturnValue(config);
+
+    createTelegramBot({
+      token: "tok",
+      config,
+      runtime: { log: runtimeLog, error: vi.fn(), exit: vi.fn() },
+    });
     const handler = getOnHandler("message_reaction") as (
       ctx: Record<string, unknown>,
     ) => Promise<void>;
 
     await handler({
-      update: { update_id: 506 },
+      update: { update_id: 507 },
       messageReaction: {
-        chat: { id: 5678, type: "supergroup", is_forum: true },
-        message_id: 101,
-        // No message_thread_id - should default to general topic (1)
+        chat: { id: chatId, type: "supergroup", title: "Secret forum", is_forum: true },
+        message_id: messageId,
+        user: { id: 10, first_name: "Bob", username: "bob_user" },
+        date: 1736380800,
+        old_reaction: [],
+        new_reaction: [{ type: "emoji", emoji: EYES_EMOJI }],
+      },
+    });
+
+    expect(enqueueSystemEventSpy).not.toHaveBeenCalled();
+    expect(emitReactionReceivedSpy).not.toHaveBeenCalled();
+    const warning = runtimeLog.mock.calls
+      .flatMap((call) => call)
+      .map(String)
+      .find((entry) => entry.includes("thread-context-unavailable"));
+    expect(warning).toContain(
+      `account=default chat=${chatId} message=${messageId} thread-context-unavailable`,
+    );
+    expect(warning).not.toContain("Secret forum");
+    expect(warning).not.toContain("Bob");
+    expect(warning).not.toContain("bob_user");
+    expect(warning).not.toContain(EYES_EMOJI);
+  });
+
+  it("preserves topic 1 only when the cached message is known to be General", async () => {
+    onSpy.mockClear();
+    enqueueSystemEventSpy.mockClear();
+    emitReactionReceivedSpy.mockClear();
+
+    const chatId = -1007890;
+    const messageId = 102;
+    const config = {
+      channels: {
+        telegram: {
+          dmPolicy: "open",
+          groupPolicy: "open",
+          reactionNotifications: "all",
+          groups: {
+            [String(chatId)]: {
+              requireMention: true,
+              topics: { "1": { enabled: true } },
+            },
+          },
+        },
+      },
+    } satisfies OpenClawConfig;
+    loadConfig.mockReturnValue(config);
+
+    createTelegramBot({ token: "tok", config });
+    await seedForumReactionTarget({
+      chatId,
+      messageId,
+      updateId: 508,
+    });
+    enqueueSystemEventSpy.mockClear();
+    emitReactionReceivedSpy.mockClear();
+    const handler = getOnHandler("message_reaction") as (
+      ctx: Record<string, unknown>,
+    ) => Promise<void>;
+
+    await handler({
+      update: { update_id: 509 },
+      messageReaction: {
+        chat: { id: chatId, type: "supergroup", is_forum: true },
+        message_id: messageId,
         user: { id: 10, first_name: "Bob" },
         date: 1736380800,
         old_reaction: [],
@@ -6919,9 +7121,23 @@ describe("createTelegramBot", () => {
     });
 
     expect(enqueueSystemEventSpy).toHaveBeenCalledTimes(1);
-    expect(firstSystemEventArg(0)).toBe(`Telegram reaction added: ${EYES_EMOJI} by Bob on msg 101`);
-    expect(String(systemEventOptions().sessionKey)).toContain("telegram:group:5678:topic:1");
-    expect(String(systemEventOptions().contextKey)).toContain("telegram:reaction:add:5678:101:10");
+    const sessionKey = String(systemEventOptions().sessionKey);
+    expect(sessionKey).toContain(`telegram:group:${chatId}:topic:1`);
+    expect(reactionHookPayload()).toStrictEqual({
+      event: {
+        messageId: String(messageId),
+        threadId: 1,
+        action: "added",
+        emoji: EYES_EMOJI,
+        actorId: "10",
+      },
+      ctx: {
+        channelId: "telegram",
+        accountId: "default",
+        conversationId: String(chatId),
+        sessionKey,
+      },
+    });
   });
 
   it("uses correct session key for regular group reactions without topic", async () => {

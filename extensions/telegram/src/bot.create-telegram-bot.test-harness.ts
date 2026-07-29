@@ -291,6 +291,14 @@ const systemEventsHoisted = vi.hoisted(() => ({
 }));
 export const enqueueSystemEventSpy: MockFn<TelegramBotDeps["enqueueSystemEvent"]> =
   systemEventsHoisted.enqueueSystemEventSpy;
+const reactionHooksHoisted = vi.hoisted(
+  (): {
+    emitReactionReceivedSpy: MockFn<NonNullable<TelegramBotDeps["emitReactionReceived"]>>;
+  } => ({
+    emitReactionReceivedSpy: vi.fn<NonNullable<TelegramBotDeps["emitReactionReceived"]>>(),
+  }),
+);
+export const emitReactionReceivedSpy = reactionHooksHoisted.emitReactionReceivedSpy;
 const execApprovalHoisted = vi.hoisted(
   (): { resolveExecApprovalSpy: MockFn<ResolveTelegramApprovalForTest> } => ({
     resolveExecApprovalSpy: vi.fn<ResolveTelegramApprovalForTest>(async () => ({
@@ -498,6 +506,7 @@ export const telegramBotDepsForTest: TelegramBotDeps = {
   upsertChannelPairingRequest:
     upsertChannelPairingRequest as TelegramBotDeps["upsertChannelPairingRequest"],
   enqueueSystemEvent: enqueueSystemEventSpy as TelegramBotDeps["enqueueSystemEvent"],
+  emitReactionReceived: emitReactionReceivedSpy,
   dispatchReplyWithBufferedBlockDispatcher,
   loadWebMedia: loadWebMedia as TelegramBotDeps["loadWebMedia"],
   buildModelsProviderData: buildModelsProviderData as TelegramBotDeps["buildModelsProviderData"],
@@ -698,6 +707,7 @@ beforeEach(() => {
   deleteMessageSpy.mockReset();
   deleteMessageSpy.mockResolvedValue(true);
   enqueueSystemEventSpy.mockReset();
+  emitReactionReceivedSpy.mockReset();
   wasSentByBot.mockReset();
   wasSentByBot.mockReturnValue(false);
   listSkillCommandsForAgents.mockReset();

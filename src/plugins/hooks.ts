@@ -1079,6 +1079,17 @@ export function createHookRunner(
   }
 
   /**
+   * Run reaction_received hook.
+   * Observation-only and dispatched by channel adapters after exact route resolution.
+   */
+  async function runReactionReceived(
+    event: Parameters<PluginHookHandlerMap["reaction_received"]>[0],
+    ctx: Parameters<PluginHookHandlerMap["reaction_received"]>[1],
+  ): Promise<void> {
+    return runVoidHook("reaction_received", event, ctx);
+  }
+
+  /**
    * Run channel_pairing_requested hook.
    * Observation-only; slow/failing handlers must not block pairing flow.
    */
@@ -1680,6 +1691,7 @@ export function createHookRunner(
     runInboundClaimForPluginOutcome,
     runChannelPairingRequested,
     runMessageReceived,
+    runReactionReceived,
     runBeforeDispatch,
     runReplyDispatch,
     runReplyPayloadSending,

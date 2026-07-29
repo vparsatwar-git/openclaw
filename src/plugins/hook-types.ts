@@ -96,6 +96,7 @@ export type PluginHookName =
   | "inbound_claim"
   | "channel_pairing_requested"
   | "message_received"
+  | "reaction_received"
   | "message_sending"
   | "reply_payload_sending"
   | "message_sent"
@@ -145,6 +146,7 @@ export const PLUGIN_HOOK_NAMES = [
   "inbound_claim",
   "channel_pairing_requested",
   "message_received",
+  "reaction_received",
   "message_sending",
   "reply_payload_sending",
   "message_sent",
@@ -1201,6 +1203,24 @@ export type PluginHookHandlerMap = {
   message_received: (
     event: PluginHookMessageReceivedEvent,
     ctx: PluginHookMessageContext,
+  ) => Promise<void> | void;
+  reaction_received: (
+    event: {
+      messageId: string;
+      threadId?: string | number;
+      action: "added" | "removed";
+      emoji: string;
+      /** Opaque provider-native actor identifier; not an anonymity guarantee. */
+      actorId?: string;
+    },
+    ctx: {
+      channelId: string;
+      accountId?: string;
+      /** Channel-native chat ID; topic identity stays in threadId/sessionKey. */
+      conversationId: string;
+      /** Canonical OpenClaw session route selected after channel authorization. */
+      sessionKey: string;
+    },
   ) => Promise<void> | void;
   message_sending: (
     event: PluginHookMessageSendingEvent,

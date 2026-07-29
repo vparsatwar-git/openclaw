@@ -685,7 +685,17 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
 
     `own` means user reactions to bot-sent messages only (best-effort via a sent-message cache). Reaction events still respect Telegram access controls (`dmPolicy`, `allowFrom`, `groupPolicy`, `groupAllowFrom`); unauthorized senders are dropped.
 
-    Telegram does not provide thread IDs in reaction updates: non-forum groups route to the group chat session; forum groups route to the general-topic session (`:topic:1`), not the exact originating topic.
+    Telegram does not provide thread IDs in reaction updates. For forum groups,
+    OpenClaw recovers the topic from its bounded message cache using the
+    account, chat, and target message IDs before authorization and session
+    routing. A cached topic supplies the exact topic context to canonical
+    routing, including topic agents and configured or runtime bindings; cached
+    topic `1` preserves known General-topic behavior. Non-forum groups remain
+    chat-scoped.
+
+    If a forum target is absent from the cache, evicted, or has no valid thread
+    context, OpenClaw skips the reaction notification and emits an
+    operator-visible warning instead of guessing `:topic:1`.
 
     `allowed_updates` for polling/webhook include `message_reaction` automatically.
 

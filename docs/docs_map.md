@@ -8640,6 +8640,31 @@ Do not edit it by hand; run `pnpm docs:map:gen`.
   - H2: Troubleshooting checklist
   - H2: Related
 
+## reference/telegram-reaction-routing-fix.md
+
+- Route: /reference/telegram-reaction-routing-fix
+- Headings:
+  - H1: Telegram forum reactions route to General instead of their originating topic
+  - H2: Issue draft
+  - H3: Bug-form fields
+  - H3: Summary
+  - H3: Minimal reproduction
+  - H3: Expected behavior
+  - H3: Actual behavior before the fix
+  - H3: Contract and dependency evidence
+  - H3: Version evidence
+  - H3: Existing-solutions preflight
+  - H3: Approved solution
+  - H3: Minimal hook contract
+  - H3: Regression coverage
+  - H3: Documentation and non-goals
+  - H2: Pull request draft
+  - H3: What Problem This Solves
+  - H3: Why This Change Was Made
+  - H3: User Impact
+  - H3: Evidence
+  - H2: Design and operations for any temporary carry
+
 ## reference/templates/AGENTS.dev.md
 
 - Route: /reference/templates/AGENTS.dev

@@ -148,16 +148,17 @@ observation-only.
 
 **Messages and delivery**
 
-| Hook                            | Purpose                                                           |
-| ------------------------------- | ----------------------------------------------------------------- |
-| **`inbound_claim`**             | Claim an inbound message before agent routing (synthetic replies) |
-| **`channel_pairing_requested`** | Observe newly created DM pairing requests                         |
-| `message_received`              | Observe inbound content, sender, thread, and metadata             |
-| **`message_sending`**           | Rewrite outbound content or cancel delivery                       |
-| **`reply_payload_sending`**     | Mutate or cancel normalized reply payloads before delivery        |
-| `message_sent`                  | Observe outbound delivery success or failure                      |
-| **`before_dispatch`**           | Inspect or rewrite an outbound dispatch before channel handoff    |
-| **`reply_dispatch`**            | Participate in the final reply-dispatch pipeline                  |
+| Hook                            | Purpose                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------- |
+| **`inbound_claim`**             | Claim an inbound message before agent routing (synthetic replies)                 |
+| **`channel_pairing_requested`** | Observe newly created DM pairing requests                                         |
+| `message_received`              | Observe inbound content, sender, thread, and metadata                             |
+| `reaction_received`             | Observe an authorized inbound reaction after session routing (currently Telegram) |
+| **`message_sending`**           | Rewrite outbound content or cancel delivery                                       |
+| **`reply_payload_sending`**     | Mutate or cancel normalized reply payloads before delivery                        |
+| `message_sent`                  | Observe outbound delivery success or failure                                      |
+| **`before_dispatch`**           | Inspect or rewrite an outbound dispatch before channel handoff                    |
+| **`reply_dispatch`**            | Participate in the final reply-dispatch pipeline                                  |
 
 **Sessions and compaction**
 
@@ -525,6 +526,13 @@ Use message hooks for channel-level routing and delivery policy:
 
 - `message_received`: observe inbound content, sender, `threadId`,
   `messageId`, `senderId`, optional run/session correlation, and metadata.
+- `reaction_received`: currently emitted by Telegram for one `added` or
+  `removed` emoji delta after the channel has authorized the actor and resolved
+  the exact session. The event contains only `messageId`, optional `threadId`,
+  `action`, `emoji`, and an optional opaque `actorId`. The context carries
+  `channelId`, the optional OpenClaw channel-account reference in `accountId`,
+  the channel-native chat ID in `conversationId`, and the resolved route in
+  `sessionKey`.
 - `message_sending`: rewrite `content` or return `{ cancel: true }`.
 - `reply_payload_sending`: rewrite normalized `ReplyPayload` objects
   (including `presentation`, `delivery`, media refs, and text) or return
@@ -540,7 +548,7 @@ rendered as a media caption.
 per-turn model/usage/context snapshot. Durable delivery, recovered replay, and
 replies without exact run correlation omit it.
 
-Message hook contexts expose stable correlation fields when available:
+Message content and delivery hook contexts expose stable correlation fields when available:
 `ctx.sessionKey`, `ctx.runId`, `ctx.messageId`, `ctx.senderId`, `ctx.trace`,
 `ctx.traceId`, `ctx.spanId`, `ctx.parentSpanId`, and `ctx.callDepth`. Inbound
 and `before_dispatch` contexts also expose reply metadata when the channel
