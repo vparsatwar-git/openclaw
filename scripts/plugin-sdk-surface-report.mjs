@@ -206,7 +206,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +2: shared ingress retention defaults through channel-outbound and channel-message.
       // +1: collision-safe MCP server-name assignment for native harness catalogs.
       // +45: restore typed session-catalog and tool-results exports promised to plugins.
-      4819,
+      // +1: session maintenance pruning diagnostic event.
+      4820,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
