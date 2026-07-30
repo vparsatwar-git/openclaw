@@ -28,6 +28,7 @@ export async function handleBuzzInbound(params: {
   message: BuzzInboundMessage;
 }) {
   const runtime = getBuzzRuntime();
+  const log = runtime.logging.getChildLogger({ plugin: "buzz" });
   const { account, cfg, bus, message } = params;
   const channelId = parseBuzzTarget(message.channelId);
   const target = buildBuzzTarget(channelId);
