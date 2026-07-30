@@ -342,9 +342,7 @@ function sanitizeInheritedProviderConfig(
     }
     sanitized[key] =
       key === "models" && Array.isArray(value)
-        ? value.map((model) =>
-            isRecordLike(model) ? sanitizeInheritedModelDefinition(model) : model,
-          )
+        ? value.map((model) => (isRecord(model) ? sanitizeInheritedModelDefinition(model) : model))
         : value;
   }
   return sanitized;
@@ -357,12 +355,12 @@ function serializeSanitizedInheritedModelsJson(sourceRaw: string): string | null
   } catch {
     return null;
   }
-  if (!isRecordLike(parsed) || !isRecordLike(parsed.providers)) {
+  if (!isRecord(parsed) || !isRecord(parsed.providers)) {
     return null;
   }
   const providers: Record<string, unknown> = {};
   for (const [providerId, provider] of Object.entries(parsed.providers)) {
-    providers[providerId] = isRecordLike(provider)
+    providers[providerId] = isRecord(provider)
       ? sanitizeInheritedProviderConfig(provider)
       : provider;
   }
