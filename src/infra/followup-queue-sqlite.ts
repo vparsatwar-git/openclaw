@@ -31,6 +31,8 @@ export function replaceFollowupQueueEntries(params: {
   stateDir?: string;
 }): void {
   const now = Date.now();
+  // Always open through the caller-selected state root — never the process-default singleton.
+  const options = databaseOptions(params.stateDir);
   runOpenClawStateWriteTransaction((database) => {
     const queueDb = getNodeSqliteKysely<FollowupQueueDatabase>(database.db);
     const nextKeys = new Set(params.entries.map(([key]) => key));
@@ -68,7 +70,7 @@ export function replaceFollowupQueueEntries(params: {
           ),
       );
     }
-  }, databaseOptions(params.stateDir));
+  }, options);
 }
 
 export function loadFollowupQueueEntries(stateDir?: string): Array<[string, unknown]> {

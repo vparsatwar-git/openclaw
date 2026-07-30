@@ -102,4 +102,47 @@ describe("followup-queue-sqlite", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]?.[0]).toBe("agent:main:dm:good");
   });
+
+  it("honors an explicit stateDir instead of the process-default state root", () => {
+    const defaultDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-followup-default-"));
+    const selectedDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-followup-selected-"));
+    try {
+      process.env.OPENCLAW_STATE_DIR = defaultDir;
+      closeOpenClawStateDatabaseForTest();
+
+      // Warm the process-default database so a wrong write path would hit it.
+      openOpenClawStateDatabase({ env: process.env });
+      expect(hasFollowupQueueEntries(defaultDir)).toBe(false);
+
+      replaceFollowupQueueEntries({
+        stateDir: selectedDir,
+        entries: [
+          [
+            "agent:main:dm:selected-root",
+            {
+              items: [{ prompt: "selected-root-only", enqueuedAt: 1 }],
+              mode: "steer",
+              lastEnqueuedAt: 1,
+              droppedCount: 0,
+              summaryLines: [],
+            },
+          ],
+        ],
+      });
+
+      expect(hasFollowupQueueEntries(selectedDir)).toBe(true);
+      expect(hasFollowupQueueEntries(defaultDir)).toBe(false);
+      expect(loadFollowupQueueEntries(selectedDir)[0]?.[0]).toBe("agent:main:dm:selected-root");
+      expect(loadFollowupQueueEntries(defaultDir)).toHaveLength(0);
+
+      replaceFollowupQueueEntries({ stateDir: selectedDir, entries: [] });
+      expect(hasFollowupQueueEntries(selectedDir)).toBe(false);
+      expect(hasFollowupQueueEntries(defaultDir)).toBe(false);
+    } finally {
+      closeOpenClawStateDatabaseForTest();
+      process.env.OPENCLAW_STATE_DIR = tmpDir;
+      fs.rmSync(defaultDir, { recursive: true, force: true });
+      fs.rmSync(selectedDir, { recursive: true, force: true });
+    }
+  });
 });

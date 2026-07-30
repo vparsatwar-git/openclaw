@@ -572,6 +572,8 @@ export async function publishVerifiedSqliteFile(
     }
     const cleanupIdentity = publishedIdentity ?? failedPublicationIdentity;
     if (cleanupIdentity) {
+      // Windows can reuse a deleted file's identity while our old handle is still pinned.
+      // Require the full fingerprint so cleanup never unlinks a caller replacement.
       const removed = removePublishedTargetIfOwned(options.targetPath, cleanupIdentity, true);
       if (removed) {
         await syncDirectory(targetDirectoryReceipt).catch(() => undefined);
