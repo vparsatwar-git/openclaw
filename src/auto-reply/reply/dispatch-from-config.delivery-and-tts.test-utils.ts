@@ -106,6 +106,7 @@ describe("dispatchReplyFromConfig", () => {
       queuedFinal: false,
       counts: { tool: 0, block: 0, final: 0 },
       sourceReplyDeliveryMode: "message_tool_only",
+      processedOutcome: { outcome: "completed", reason: "plugin-bound-handled" },
     });
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith("binding-command-escape-denied");
     expect(hookMocks.runner.runInboundClaimForPluginOutcome).toHaveBeenCalledWith(
@@ -171,7 +172,12 @@ describe("dispatchReplyFromConfig", () => {
 
     const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
 
-    expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
+    expect(result).toEqual({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      observedReplyDelivery: true,
+      processedOutcome: { outcome: "completed", reason: "plugin-bound-handled" },
+    });
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "Codex native reply" });
     expect(
       getReplyPayloadMetadata(
@@ -266,7 +272,12 @@ describe("dispatchReplyFromConfig", () => {
       replyResolver,
     });
 
-    expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
+    expect(result).toEqual({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      observedReplyDelivery: true,
+      processedOutcome: { outcome: "completed", reason: "plugin-bound-handled" },
+    });
     expect(persistApproved).toHaveBeenCalledWith({
       target: expect.objectContaining({
         sessionId: "bound-session-id",
@@ -331,7 +342,12 @@ describe("dispatchReplyFromConfig", () => {
       replyResolver,
     });
 
-    expect(rotatedResult).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
+    expect(rotatedResult).toEqual({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      observedReplyDelivery: true,
+      processedOutcome: { outcome: "completed", reason: "plugin-bound-handled" },
+    });
     const rotatedRoutedCall = firstMockArg(mocks.routeReply, "rotated plugin binding route") as {
       payload: ReplyPayload;
       sessionKey: string;
@@ -445,7 +461,11 @@ describe("dispatchReplyFromConfig", () => {
 
     const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
 
-    expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
+    expect(result).toEqual({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      processedOutcome: { outcome: "completed", reason: "plugin-bound-handled" },
+    });
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith("binding-dm-1");
     const inboundClaimCall = hookMocks.runner.runInboundClaimForPluginOutcome.mock
       .calls[0] as unknown as
