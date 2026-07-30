@@ -769,6 +769,77 @@ describe("optional media tool factory planning", () => {
     });
   });
 
+  it("keeps auth-backed configured vision providers on the image path when plugins are disabled", () => {
+    const config: OpenClawConfig = {
+      plugins: { enabled: false },
+      models: {
+        providers: {
+          acme: {
+            baseUrl: "https://example.com",
+            models: [
+              createModelDefinition("text-1", ["text"]),
+              createModelDefinition("vision-1", ["text", "image"]),
+            ],
+          },
+        },
+      },
+    };
+    installSnapshot(config, []);
+
+    expect(
+      resolveOptionalMediaToolFactoryPlan({
+        config,
+        agentDir: "/tmp/openclaw-agent",
+        authStore: createAuthStore(["acme"]),
+      }),
+    ).toEqual({
+      image: true,
+      imageGenerate: false,
+      videoGenerate: false,
+      musicGenerate: false,
+      pdf: false,
+    });
+  });
+
+  it("keeps env-backed configured vision providers on the image path when plugins are disabled", () => {
+    const config: OpenClawConfig = {
+      plugins: { enabled: false },
+      models: {
+        providers: {
+          acme: {
+            baseUrl: "https://example.com",
+            models: [
+              createModelDefinition("text-1", ["text"]),
+              createModelDefinition("vision-1", ["text", "image"]),
+            ],
+          },
+        },
+      },
+    };
+    vi.stubEnv("ACME_API_KEY", "test-key");
+    installSnapshot(config, [
+      createPlugin({
+        id: "acme-provider",
+        contracts: { mediaUnderstandingProviders: ["acme"] },
+        setupProviders: [{ id: "acme", envVars: ["ACME_API_KEY"] }],
+      }),
+    ]);
+
+    expect(
+      resolveOptionalMediaToolFactoryPlan({
+        config,
+        agentDir: "/tmp/openclaw-agent",
+        authStore: createAuthStore(),
+      }),
+    ).toEqual({
+      image: true,
+      imageGenerate: false,
+      videoGenerate: false,
+      musicGenerate: false,
+      pdf: false,
+    });
+  });
+
   it("skips tools that the resolved allowlist cannot expose", () => {
     const config: OpenClawConfig = {};
     installSnapshot(config, [

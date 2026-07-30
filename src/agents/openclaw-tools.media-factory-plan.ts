@@ -257,13 +257,36 @@ export function resolveOptionalMediaToolFactoryPlan(params: {
   const explicitMusicGeneration = hasExplicitToolModelConfig(defaults?.mediaModels?.music);
   const explicitPdf = hasExplicitPdfModelConfig(params.config);
   if (params.config?.plugins?.enabled === false) {
+    // Provider credentials can make the built-in image tool usable even when plugin tools are
+    // globally disabled. Keep the provider/env lookup independent from that global plugin gate.
+    const providerSignalConfig: OpenClawConfig | undefined = params.config
+      ? {
+          ...params.config,
+          plugins: params.config.plugins ? { ...params.config.plugins, enabled: true } : undefined,
+        }
+      : undefined;
+    const snapshot =
+      params.preparedModelRuntime?.metadataSnapshot ??
+      loadCapabilityMetadataSnapshot({
+        config: params.config,
+        ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+      });
+    const preparedProviders =
+      params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
     // Optional media tools are plugin/capability backed. Disabling plugins shuts them off even when
     // stale defaults or env availability would otherwise appear to make a tool available.
-    // Image understanding can still be available via modelHasVision or explicit config,
-    // which do not require plugin snapshots.
+    // Image understanding can still be available via modelHasVision, explicit config, or a
+    // configured vision provider with a usable auth/env signal.
     const imageWhenPluginsDisabled =
       Boolean(params.agentDir?.trim()) &&
-      (params.modelHasVision === true || hasExplicitImageModelConfig(params.config));
+      (params.modelHasVision === true ||
+        hasExplicitImageModelConfig(params.config) ||
+        hasConfiguredVisionModelAuthSignal({
+          config: providerSignalConfig,
+          snapshot,
+          authStore: params.authStore,
+          preparedProviders,
+        }));
     return {
       image: imageWhenPluginsDisabled,
       imageGenerate: false,
