@@ -382,9 +382,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           if (isDispatchReplyOperationAbortedError(err)) {
             throw err;
           }
-          logVerbose(
-            `dispatch-from-config: TTS text fallback failed: ${formatErrorMessage(err)}`,
-          );
+          logVerbose(`dispatch-from-config: TTS text fallback failed: ${formatErrorMessage(err)}`);
         }
       }
     }
