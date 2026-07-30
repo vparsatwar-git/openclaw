@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../../../config/io.js";
 import { resolveStateDir } from "../../../config/paths.js";
@@ -298,10 +299,6 @@ function resolveCurrentRunConfig(): OpenClawConfig {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isPersistedRunFields(value: unknown): value is PersistedRunFields {
   return (
     isRecord(value) &&
@@ -327,6 +324,33 @@ function isPersistedFollowupRun(value: unknown): value is PersistedFollowupRun {
 
 function isPersistedQueueEntry(value: unknown): value is PersistedQueueEntry {
   return isRecord(value) && Array.isArray(value.items) && value.items.every(isPersistedFollowupRun);
+}
+
+/**
+ * Drop restored items that cannot be safely reassociated with a session/route.
+ * Keeps process-local and incomplete descriptors from hijacking the wrong delivery.
+ */
+function filterRestorableFollowupItems(queueKey: string, items: FollowupRun[]): FollowupRun[] {
+  const restored: FollowupRun[] = [];
+  for (const item of items) {
+    const sessionKey = normalizeOptionalString(item.run.sessionKey);
+    if (sessionKey && sessionKey !== queueKey && !queueKey.startsWith(`${sessionKey}:`)) {
+      defaultRuntime.error?.(
+        `skipping restored followup for ${queueKey}: sessionKey ${sessionKey} does not match queue key`,
+      );
+      continue;
+    }
+    const channel = normalizeOptionalString(item.originatingChannel);
+    const to = normalizeOptionalString(item.originatingTo);
+    if ((channel && !to) || (!channel && to)) {
+      defaultRuntime.error?.(
+        `skipping restored followup for ${queueKey}: incomplete originating route (${channel ?? "?"} -> ${to ?? "?"})`,
+      );
+      continue;
+    }
+    restored.push(item);
+  }
+  return restored;
 }
 
 function rehydrateRun(run: PersistedRunFields, currentConfig: OpenClawConfig): FollowupRun["run"] {
@@ -376,18 +400,23 @@ function toPersistedRun(item: FollowupRun): PersistedFollowupRun {
 /**
  * Write all non-empty followup queues to disk so they survive gateway restarts.
  * Called after any mutation that changes queue contents (enqueue, drain, clear).
+ *
+ * In-flight items are omitted: drains acknowledge by persisting while the item
+ * remains in memory (for overflow protection) but is already marked in-flight,
+ * so a crash after external send cannot rehydrate it from SQLite.
  */
 export function persistFollowupQueues(): void {
   try {
     const entries: Array<[string, PersistedQueueEntry]> = [];
     for (const [key, queue] of FOLLOWUP_QUEUES) {
-      if (!queue || (queue.items.length === 0 && queue.droppedCount === 0)) {
+      const durableItems = queue.items.filter((item) => !queue.inFlight.has(item));
+      if (!queue || (durableItems.length === 0 && queue.droppedCount === 0)) {
         continue;
       }
       entries.push([
         key,
         {
-          items: queue.items.map(toPersistedRun),
+          items: durableItems.map(toPersistedRun),
           lastEnqueuedAt: queue.lastEnqueuedAt,
           mode: queue.mode,
           debounceMs: queue.debounceMs,
@@ -433,10 +462,16 @@ export function restoreFollowupQueues(): void {
         continue;
       }
       const data = rawData;
-      const rehydratedItems: FollowupRun[] = data.items.map((persisted) => ({
-        ...persisted,
-        run: rehydrateRun(persisted.run, currentConfig),
-      }));
+      const rehydratedItems: FollowupRun[] = filterRestorableFollowupItems(
+        key,
+        data.items.map((persisted) => ({
+          ...persisted,
+          run: rehydrateRun(persisted.run, currentConfig),
+        })),
+      );
+      if (rehydratedItems.length === 0 && data.droppedCount === 0) {
+        continue;
+      }
       const restored: FollowupQueueState = {
         abortController: new AbortController(),
         items: rehydratedItems,

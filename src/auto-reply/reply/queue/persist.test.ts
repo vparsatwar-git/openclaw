@@ -546,4 +546,33 @@ describe("persistFollowupQueues / restoreFollowupQueues", () => {
     expect(FOLLOWUP_QUEUES.get(TEST_KEY)?.items[0]?.prompt).toBe("ok");
     expect(FOLLOWUP_QUEUES.get("agent:bad")).toBeUndefined();
   });
+
+  it("skips restored items with mismatched sessionKey or incomplete originating routes", () => {
+    const mismatched = makeFollowupRun("mismatched-session");
+    mismatched.run.sessionKey = "agent:other:dm:elsewhere";
+    const incompleteRoute = makeFollowupRun("incomplete-route");
+    incompleteRoute.originatingTo = undefined;
+    const valid = makeFollowupRun("valid");
+
+    replaceFollowupQueueEntries({
+      entries: [
+        [
+          TEST_KEY,
+          {
+            items: [mismatched, incompleteRoute, valid],
+            mode: "steer",
+            debounceMs: 500,
+            cap: 20,
+            dropPolicy: "summarize",
+          },
+        ],
+      ],
+    });
+    restoreFollowupQueues();
+
+    const restored = FOLLOWUP_QUEUES.get(TEST_KEY);
+    expect(restored?.items.map((item) => item.prompt)).toEqual(["valid"]);
+    expect(restored?.items[0]?.originatingChannel).toBe("telegram");
+    expect(restored?.items[0]?.originatingTo).toBe("12345");
+  });
 });

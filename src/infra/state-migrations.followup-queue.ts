@@ -1,6 +1,7 @@
 // Migrates the retired live-chat-followup-queues.json sidecar into shared SQLite state.
 import fs from "node:fs";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { LEGACY_FOLLOWUP_QUEUE_STATE_FILENAME } from "../auto-reply/reply/queue/persist.js";
 import { loadFollowupQueueEntries, replaceFollowupQueueEntries } from "./followup-queue-sqlite.js";
 import { fileExists } from "./state-migrations.fs.js";
@@ -8,10 +9,6 @@ import type { LegacyStateDetection, MigrationMessages } from "./state-migrations
 
 function resolveLegacyFollowupQueueStatePath(stateDir: string): string {
   return path.join(stateDir, LEGACY_FOLLOWUP_QUEUE_STATE_FILENAME);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isLegacyPersistedRun(value: unknown): boolean {

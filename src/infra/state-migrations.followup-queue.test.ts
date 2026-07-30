@@ -205,4 +205,55 @@ describe("legacy followup queue sidecar doctor migration", () => {
     const result = await migrateLegacyFollowupQueueSidecar({ detected, stateDir });
     expect(result).toStrictEqual({ changes: [], warnings: [] });
   });
+
+  it("migrates into an explicit stateDir even when OPENCLAW_STATE_DIR points elsewhere", async () => {
+    const envStateDir = await useStateDir();
+    const selectedDir = tempDirs.make("openclaw-followup-queue-migration-selected-");
+    await fsp.mkdir(selectedDir, { recursive: true });
+    setTestEnvValue("OPENCLAW_STATE_DIR", envStateDir);
+
+    const sourcePath = await writeLegacySidecar(selectedDir, {
+      version: 1,
+      entries: [
+        [
+          "agent:main:dm:selected-dir",
+          {
+            items: [
+              {
+                prompt: "selected-dir-followup",
+                enqueuedAt: 42,
+                run: {
+                  agentId: "main",
+                  sessionId: "sess-selected",
+                  provider: "anthropic",
+                  model: "claude",
+                },
+              },
+            ],
+            mode: "steer",
+            debounceMs: 500,
+            cap: 20,
+            dropPolicy: "summarize",
+          },
+        ],
+      ],
+    });
+
+    const detected = detectLegacyFollowupQueueSidecar({ stateDir: selectedDir });
+    expect(detected.hasLegacy).toBe(true);
+    const result = await migrateLegacyFollowupQueueSidecar({ detected, stateDir: selectedDir });
+    expect(result.warnings).toEqual([]);
+    expect(result.changes.some((change) => change.includes("Migrated 1"))).toBe(true);
+    await expect(fsp.access(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    expect(loadFollowupQueueEntries(selectedDir)).toEqual([
+      [
+        "agent:main:dm:selected-dir",
+        expect.objectContaining({
+          items: [expect.objectContaining({ prompt: "selected-dir-followup" })],
+        }),
+      ],
+    ]);
+    expect(loadFollowupQueueEntries(envStateDir)).toEqual([]);
+  });
 });

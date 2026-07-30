@@ -901,13 +901,36 @@ function resolveOverflowSummarySourceGroup(queue: {
 async function drainProtectedPriorityFollowup(
   items: FollowupRun[],
   runFollowup: (run: FollowupRun) => Promise<void>,
+  options: {
+    inFlight: Set<FollowupRun>;
+    shouldRestoreOnError: () => boolean;
+    onDiscard: (item: FollowupRun) => void;
+  },
 ): Promise<boolean> {
   const priority = items.find((item) => item.protectFromQueueOverflow === true);
   if (!priority) {
     return false;
   }
-  await runFollowup(priority);
-  removeQueuedItemsByRef(items, [priority]);
+  // Mark in-flight and persist before send so SQLite omits this item while
+  // overflow policy can still see the in-memory identity.
+  options.inFlight.add(priority);
+  persistDrainAcknowledgement();
+  try {
+    await runFollowup(priority);
+    removeQueuedItemsByRef(items, [priority]);
+  } catch (error) {
+    options.inFlight.delete(priority);
+    if (options.shouldRestoreOnError()) {
+      persistDrainAcknowledgement();
+    } else {
+      removeQueuedItemsByRef(items, [priority]);
+      options.onDiscard(priority);
+      persistDrainAcknowledgement();
+    }
+    throw error;
+  } finally {
+    options.inFlight.delete(priority);
+  }
   return true;
 }
 
@@ -1166,6 +1189,11 @@ export function scheduleFollowupDrain(
     shouldRestoreOnError: () =>
       FOLLOWUP_QUEUES.get(key) === queue && !queue.abortController.signal.aborted,
     onDiscard: (item: FollowupRun) => completeFollowupRunLifecycle(item),
+    // Persist removal before the external send so a crash after channel delivery
+    // cannot rehydrate the same follow-up from shared SQLite state.
+    acknowledgeBeforeRun: () => {
+      persistDrainAcknowledgement();
+    },
   };
   // Cache callback only when a drain actually starts. Avoid keeping stale
   // callbacks around from finalize calls where no queue work is pending.
@@ -1196,7 +1224,14 @@ export function scheduleFollowupDrain(
         if (queue.items.length === 0 && queue.droppedCount === 0) {
           break;
         }
-        if (await drainProtectedPriorityFollowup(queue.items, effectiveRunFollowup)) {
+        if (
+          await drainProtectedPriorityFollowup(queue.items, effectiveRunFollowup, {
+            inFlight: queue.inFlight,
+            shouldRestoreOnError: () =>
+              FOLLOWUP_QUEUES.get(key) === queue && !queue.abortController.signal.aborted,
+            onDiscard: (item) => completeFollowupRunLifecycle(item),
+          })
+        ) {
           persistDrainAcknowledgement();
           continue;
         }
@@ -1281,12 +1316,6 @@ export function scheduleFollowupDrain(
             const aggregateOwner = resolveAggregateOwner(activeGroupItems);
             const cancellation = createAggregateCancellation(activeGroupItems);
             let admitted = false;
-            const restoreGroupItems = (groupItemsToRestore: FollowupRun[]) => {
-              const missingItems = groupItemsToRestore.filter(
-                (item) => !queue.items.includes(item),
-              );
-              queue.items.unshift(...missingItems);
-            };
             const needsGroupAdmission =
               activeGroupItems.length > 1 ||
               activeGroupItems.some((item) =>
@@ -1347,6 +1376,8 @@ export function scheduleFollowupDrain(
               for (const item of activeGroupItems) {
                 queue.inFlight.add(item);
               }
+              // Persist while in-flight so SQLite omits these items before send.
+              persistDrainAcknowledgement();
               await drainGroup();
             } catch (err) {
               if (admitted) {
@@ -1355,8 +1386,12 @@ export function scheduleFollowupDrain(
                 FOLLOWUP_QUEUES.get(key) === queue &&
                 !queue.abortController.signal.aborted
               ) {
-                restoreGroupItems(activeGroupItems);
+                for (const item of activeGroupItems) {
+                  queue.inFlight.delete(item);
+                }
+                persistDrainAcknowledgement();
               } else {
+                removeQueuedItemsByRef(queue.items, activeGroupItems);
                 for (const item of activeGroupItems) {
                   completeFollowupRunLifecycle(item);
                 }
@@ -1379,11 +1414,12 @@ export function scheduleFollowupDrain(
                   (item) => !canceledSources.includes(item),
                 );
                 if (FOLLOWUP_QUEUES.get(key) === queue && !queue.abortController.signal.aborted) {
-                  restoreGroupItems(survivors);
+                  persistDrainAcknowledgement();
                   if (survivors.length > 0) {
                     break;
                   }
                 } else {
+                  removeQueuedItemsByRef(queue.items, survivors);
                   for (const item of survivors) {
                     completeFollowupRunLifecycle(item);
                   }
@@ -1400,7 +1436,7 @@ export function scheduleFollowupDrain(
         if (!(await drainNextQueueItem(queue.items, effectiveRunFollowup, reserveOptions))) {
           break;
         }
-        persistDrainAcknowledgement();
+        // drainNextQueueItem already persisted via acknowledgeBeforeRun.
       }
     } catch (err) {
       queue.lastEnqueuedAt = Date.now();
