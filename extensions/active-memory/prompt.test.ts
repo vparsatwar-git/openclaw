@@ -67,6 +67,27 @@ describe("isChitchatSummary", () => {
     expect(isChitchatSummary("用户最喜欢的食物是拉面，也经常吃塔可。")).toBe(false);
     expect(isChitchatSummary("用户偏好靠走道的座位，转机时间留宽裕。")).toBe(false);
   });
+
+  it("accepts factual summaries containing 'provide more details' mid-sentence", () => {
+    expect(
+      isChitchatSummary(
+        "User prefers vendors that can provide more details about their supply chain.",
+      ),
+    ).toBe(false);
+    expect(isChitchatSummary("User likes suppliers who can provide more details on pricing.")).toBe(
+      false,
+    );
+  });
+
+  it("accepts factual summaries containing 'can provide' mid-sentence", () => {
+    expect(isChitchatSummary("User's company can provide enterprise support for their API.")).toBe(
+      false,
+    );
+  });
+
+  it("accepts Chinese factual summaries containing request-like phrases mid-sentence", () => {
+    expect(isChitchatSummary("用户偏好能提供更多详细信息的供应商。")).toBe(false);
+  });
 });
 
 describe("normalizeActiveSummary", () => {
