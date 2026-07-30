@@ -14,7 +14,6 @@ import { resolveInstalledPluginIndexPolicyHash } from "../../plugins/installed-p
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import * as videoGenerationRuntime from "../../video-generation/runtime.js";
-import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resetRecentMediaGenerationDuplicateGuardsForTests } from "../media-generation-task-status-shared.test-support.js";
 import { canonicalizeMediaGenerationTestConfig } from "./media-generation-config.test-support.js";
 import * as videoGenerateBackground from "./video-generate-background.js";
@@ -137,22 +136,6 @@ function expectVideoGenerateTool(
   }
   expect(typeof tool.execute).toBe("function");
   return tool;
-}
-
-function createAuthStore(providers: string[]): AuthProfileStore {
-  return {
-    version: 1,
-    profiles: Object.fromEntries(
-      providers.map((provider) => [
-        `${provider}:default`,
-        {
-          provider,
-          type: "api_key",
-          key: "test",
-        },
-      ]),
-    ),
-  };
 }
 
 function createVideoProviderSnapshot(params: {
