@@ -59,7 +59,7 @@ import {
 } from "../cli-execution-auth.js";
 import { runCliAgent } from "../cli-runner.js";
 import { hasClaudeLiveSessionForOwner } from "../cli-runner/claude-live-session.js";
-import { resolveCliRuntimeToolsAllow } from "../cli-runner/tool-policy.js";
+import { resolveCliSessionToolsAllow } from "../cli-runner/tool-policy.js";
 import {
   getCliSessionBinding,
   resolveCliSessionClearReason,
@@ -860,10 +860,11 @@ export function runAgentAttempt(params: {
             groupChannel: params.runContext.groupChannel,
             groupSpace: params.runContext.groupSpace,
             spawnedBy: params.spawnedBy,
-            toolsAllow: resolveCliRuntimeToolsAllow(
-              params.opts.toolsAllow,
-              params.opts.toolsAllowIsDefault,
-            ),
+            toolsAllow: resolveCliSessionToolsAllow({
+              toolsAllow: params.opts.toolsAllow,
+              toolsAllowIsDefault: params.opts.toolsAllowIsDefault,
+              sessionPolicy: params.sessionEntry?.runtimeToolPolicy,
+            }),
             scheduledToolPolicy: params.opts.scheduledToolPolicy,
             cleanupBundleMcpOnRunEnd: params.opts.cleanupBundleMcpOnRunEnd,
             cleanupCliLiveSessionOnRunEnd: params.opts.cleanupCliLiveSessionOnRunEnd,
@@ -1005,6 +1006,7 @@ export function runAgentAttempt(params: {
     imageOrder: shouldForwardImagesToEmbedded ? params.opts.imageOrder : undefined,
     media: params.opts.media,
     clientTools: params.opts.clientTools,
+    toolsAllow: params.opts.toolsAllow,
     provider: embeddedAgentProvider,
     model: params.modelOverride,
     modelFallbacksOverride: params.modelFallbacksOverride,
@@ -1029,7 +1031,6 @@ export function runAgentAttempt(params: {
     extraSystemPrompt: params.opts.extraSystemPrompt,
     bootstrapContextMode: params.opts.bootstrapContextMode,
     bootstrapContextRunKind: params.opts.bootstrapContextRunKind,
-    toolsAllow: params.opts.toolsAllow,
     runtimePluginToolGrant: params.opts.runtimePluginToolGrant,
     trustedInternalHandoff: params.opts.trustedInternalHandoff,
     scheduledToolPolicy: params.opts.scheduledToolPolicy,
