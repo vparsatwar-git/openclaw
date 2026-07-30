@@ -21,8 +21,7 @@ import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
 import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
 import { renderBoardSessionSurface } from "./board-session-surface.ts";
 import { clearChatHistory } from "./chat-history.ts";
-import { replaceModeModelSettingsHref } from "./chat-model-catalog.ts";
-import { createChatModelSetupBanner, requiresChatModelSetup } from "./chat-model-setup.ts";
+import * as modelUi from "./chat-model-setup.ts";
 import { ChatPaneHeader } from "./chat-pane-header.ts";
 import {
   SESSION_RAIL_DOCK_MIN_WIDTH,
@@ -142,7 +141,7 @@ export class ChatPane extends ChatPaneHeader {
       (agent) => agent.id === currentAgentId,
     );
     const agentDefaultModel = selectedAgent?.model?.primary;
-    const modelSetupRequired = requiresChatModelSetup({
+    const modelSetupRequired = modelUi.requiresChatModelSetup({
       catalog: catalogKey !== null,
       connected: state.connected,
       agentsLoaded: this.context.agents.state.agentsList !== null,
@@ -342,7 +341,7 @@ export class ChatPane extends ChatPaneHeader {
               onAction: () => void this.restoreArchivedSession(state.sessionKey),
             }
           : modelSetupRequired
-            ? createChatModelSetupBanner(() => this.context.navigate("model-setup"))
+            ? modelUi.createChatModelSetupBanner(() => this.context.navigate("model-setup"))
             : undefined,
       modelSetupRequired: modelSetupRequired && !selectedSessionArchived,
       onModelSetup: () => this.context.navigate("model-setup"),
@@ -392,12 +391,7 @@ export class ChatPane extends ChatPaneHeader {
               connected: state.connected,
               gatewayAvailable: Boolean(state.client),
               loading: state.chatLoading,
-              modelCatalog: state.chatModelCatalog,
-              catalogMode: state.chatModelCatalogMode,
-              modelSettingsHref: replaceModeModelSettingsHref(
-                state.chatModelCatalogMode,
-                state.basePath,
-              ),
+              ...modelUi.catalogControlProps(state),
               modelOverrides: state.sessions.state.modelOverrides,
               modelSelectionLocked: selectedSession?.modelSelectionLocked === true,
               modelSelectionRuntimeId: selectedSession?.agentRuntime?.id,
