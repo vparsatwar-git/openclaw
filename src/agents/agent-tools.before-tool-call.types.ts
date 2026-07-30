@@ -100,6 +100,23 @@ export type HookBlockedReason =
   | "plugin-approval-unavailable"
   | "tool-loop";
 
+/**
+ * Critical tool-loop vetoes must terminate the agent run so the model cannot
+ * keep retrying the blocked tool indefinitely (issue #106231). Other veto
+ * reasons (plugin/approval) stay non-terminating. Shared by
+ * {@link buildBlockedToolResult} (per-result `terminate: true`) and the
+ * session-level `shouldStopAfterTurn` hook (mixed-batch coverage).
+ */
+export function isCriticalToolLoopVeto(details: unknown): details is {
+  deniedReason: "tool-loop";
+} {
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    (details as { deniedReason?: unknown }).deniedReason === "tool-loop"
+  );
+}
+
 type HookBlockedOutcome = {
   blocked: true;
   deniedReason?: HookBlockedReason;
