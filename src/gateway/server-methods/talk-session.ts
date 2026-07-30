@@ -16,7 +16,6 @@ import {
   validateTalkSessionTurnParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
-import { resolveSessionKeyFromResolveParams } from "../../sessions/session-resolve.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL } from "../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_AGENT_CONTROL_TOOL } from "../../talk/agent-run-control-shared.js";
 import { controlRealtimeVoiceAgentRun } from "../../talk/agent-run-control.js";
@@ -56,6 +55,7 @@ import {
   stopTalkTranscriptionRelaySession,
 } from "../talk-transcription-relay.js";
 import { formatForLog } from "../ws-log.js";
+import { resolveGatewaySessionKey } from "./sessions-shared.js";
 import { acknowledgeTalkSessionMark } from "./talk-session-mark.js";
 import {
   broadcastTalkRoomEvents,
@@ -215,25 +215,25 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const resolvedSession = await resolveSessionKeyFromResolveParams({
+        const sessionKey = await resolveGatewaySessionKey({
           cfg: context.getRuntimeConfig(),
-          p: {
+          respond,
+          selector: {
             key: params.sessionKey,
             ...(spawnedBy ? { spawnedBy } : {}),
             includeGlobal: true,
             includeUnknown: true,
           },
         });
-        if (!resolvedSession.ok) {
-          respond(false, undefined, resolvedSession.error);
+        if (sessionKey === undefined) {
           return;
         }
-        if ("missing" in resolvedSession) {
+        if (sessionKey === null) {
           respondInvalidRequest(respond, `No session found: ${params.sessionKey}`);
           return;
         }
         const handoff = createTalkHandoff({
-          sessionKey: resolvedSession.key,
+          sessionKey,
           provider: normalizeOptionalString(params.provider),
           model: normalizeOptionalString(params.model),
           voice: normalizeOptionalString(params.voice),

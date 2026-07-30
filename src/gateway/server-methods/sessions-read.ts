@@ -23,6 +23,11 @@ import {
   type SessionEntry,
 } from "../../config/sessions.js";
 import { listSessionEntriesReadOnly } from "../../config/sessions/session-accessor.js";
+import {
+  resolveSessionStoreAgentId,
+  resolveSessionStoreKey,
+  resolveStoredSessionKeyForAgentStore,
+} from "../../config/sessions/session-store-key.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-events.js";
@@ -36,7 +41,10 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import { resolveSessionKeyFromResolveParams } from "../../sessions/session-resolve.js";
+import type {
+  SessionStoreCache,
+  SessionStoreDiscoveryCache,
+} from "../../sessions/session-store-target.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-create-service.js";
 import {
   canAccessIncognitoSession,
@@ -47,25 +55,16 @@ import {
   resolveSessionVisibility,
 } from "../session-sharing.js";
 import {
-  resolveSessionStoreAgentId,
-  resolveSessionStoreKey,
-  resolveStoredSessionKeyForAgentStore,
-} from "../session-store-key.js";
-import {
   readRecentSessionMessagesWithStatsAsync,
   readSessionPreviewItemsFromTranscript,
 } from "../session-transcript-readers.js";
-import type {
-  GatewaySessionStoreCache,
-  GatewaySessionStoreDiscoveryCache,
-} from "../session-utils-store-lookup.js";
 import {
-  buildGatewaySessionRow,
+  describeSessionFromStore,
   listSessionsFromStoreAsync,
-  loadCombinedSessionStoreForGateway,
+  loadCombinedSessionStore,
   resolveFreshestSessionEntryFromStoreKeys,
-  resolveGatewaySessionStoreTarget,
-  resolveGatewaySessionStoreTargetWithStore,
+  resolveSessionStoreTarget,
+  resolveSessionStoreTargetWithStore,
   type SessionsPreviewEntry,
   type SessionsPreviewResult,
 } from "../session-utils.js";
@@ -81,6 +80,7 @@ import {
   filterSessionStoreToConfiguredAgents,
   loadSessionEntriesForTarget,
   requireSessionKey,
+  resolveGatewaySessionKey,
 } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -295,7 +295,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           const { durableStorePath, storePath, store } = measureDiagnosticsTimelineSpanSync(
             "gateway.sessions.list.store_load",
             () =>
-              loadCombinedSessionStoreForGateway(cfg, {
+              loadCombinedSessionStore(cfg, {
                 agentId: p.agentId,
                 projection: "list",
               }),
@@ -335,8 +335,8 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             () => {
               // One cache for the whole listing: sharing resolution otherwise
               // materialized every entry of a candidate store once per row.
-              const sharingStoreCache: GatewaySessionStoreCache = new Map();
-              const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
+              const sharingStoreCache: SessionStoreCache = new Map();
+              const targetDiscoveryCache: SessionStoreDiscoveryCache = new Map();
               const resolvedSharingTargets = result.sessions.map((session) =>
                 resolveSessionSharingTarget({
                   cfg,
@@ -581,7 +581,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
 
     for (const key of keys) {
       try {
-        const cachedStoreTarget = resolveGatewaySessionStoreTargetWithStore({
+        const cachedStoreTarget = resolveSessionStoreTargetWithStore({
           cfg,
           key,
         });
@@ -590,7 +590,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         const storeCacheKey = `${cachedStoreTarget.agentId}\u0000${cachedStoreTarget.storePath}`;
         const store = storeCache.get(storeCacheKey) ?? cachedStoreTarget.store;
         storeCache.set(storeCacheKey, store);
-        const target = resolveGatewaySessionStoreTarget({
+        const target = resolveSessionStoreTarget({
           cfg,
           key,
           store,
@@ -637,15 +637,14 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       respond(true, { session: null }, undefined);
       return;
     }
-    const row = buildGatewaySessionRow({
+    const row = describeSessionFromStore({
+      canonicalKey: target.canonicalKey,
       cfg,
-      storePath,
-      store,
-      key: target.canonicalKey,
       entry,
       includeDerivedTitles: params.includeDerivedTitles,
       includeLastMessage: params.includeLastMessage,
-      transcriptUsageMaxBytes: 64 * 1024,
+      storePath,
+      store,
     });
     const placement = row.sessionId
       ? context.workerSessionPlacementService?.getMany([row.sessionId]).get(row.sessionId)
@@ -662,19 +661,19 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsResolveParams, "sessions.resolve", respond)) {
       return;
     }
-    const p = params;
-    const cfg = context.getRuntimeConfig();
-
-    const resolved = await resolveSessionKeyFromResolveParams({ cfg, p });
-    if (!resolved.ok) {
-      respond(false, undefined, resolved.error);
+    const key = await resolveGatewaySessionKey({
+      cfg: context.getRuntimeConfig(),
+      respond,
+      selector: params,
+    });
+    if (key === undefined) {
       return;
     }
-    if ("missing" in resolved) {
+    if (key === null) {
       respond(true, { ok: false }, undefined);
       return;
     }
-    respond(true, { ok: true, key: resolved.key }, undefined);
+    respond(true, { ok: true, key }, undefined);
   },
   "sessions.get": async ({ params, respond, context }) => {
     const p = params as {

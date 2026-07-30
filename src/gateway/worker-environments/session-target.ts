@@ -2,9 +2,9 @@ import type { SessionTranscriptWriteScope } from "../../config/sessions/session-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSessionIdMatchSelection } from "../../sessions/session-id-resolution.js";
 import {
-  loadCombinedSessionStoreForGateway,
+  loadCombinedSessionStore,
   resolveFreshestSessionEntryFromStoreKeys,
-  resolveGatewaySessionStoreTargetWithStore,
+  resolveSessionStoreTargetWithStore,
 } from "../session-utils.js";
 
 export type ResolvedWorkerSessionTarget = Omit<
@@ -25,13 +25,13 @@ export function resolveWorkerSessionTarget(
   cfg: OpenClawConfig,
   sessionId: string,
 ): ResolvedWorkerSessionTarget | undefined {
-  const { store } = loadCombinedSessionStoreForGateway(cfg);
+  const { store } = loadCombinedSessionStore(cfg);
   const matches = Object.entries(store).filter(([, entry]) => entry.sessionId === sessionId);
   const selection = resolveSessionIdMatchSelection(matches, sessionId);
   if (selection.kind !== "selected") {
     return undefined;
   }
-  const target = resolveGatewaySessionStoreTargetWithStore({
+  const target = resolveSessionStoreTargetWithStore({
     cfg,
     key: selection.sessionKey,
     clone: false,

@@ -7,21 +7,26 @@ import {
   type SessionPlacement,
   type SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { openClawRuntime } from "../../agents/openclaw-runtime.js";
 import { listConfiguredSessionStoreAgentIds, type SessionEntry } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import {
+  resolveSessionStoreAgentId,
+  resolveSessionStoreKey,
+} from "../../config/sessions/session-store-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import type { SessionSelector } from "../../sessions/session-service-contract.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import {
   resolvePluginSessionOwnershipError,
   type PluginSessionOwnershipAction,
 } from "../session-plugin-ownership.js";
-import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "../session-store-key.js";
 import {
   resolveFreshestSessionEntryFromStoreKeys,
-  resolveGatewaySessionStoreTarget,
-  resolveGatewaySessionStoreTargetWithStore,
+  resolveSessionStoreTarget,
+  resolveSessionStoreTargetWithStore,
 } from "../session-utils.js";
 import {
   isWorkerPlacementSessionRuntimeSupported,
@@ -165,6 +170,30 @@ export function requireSessionKey(key: unknown, respond: RespondFn): string | nu
   return normalized;
 }
 
+/**
+ * Maps the runtime session result onto the Gateway error boundary.
+ * Undefined means the response was sent; null means the selector matched no session.
+ */
+export async function resolveGatewaySessionKey(params: {
+  cfg: OpenClawConfig;
+  respond: RespondFn;
+  selector: SessionSelector;
+}): Promise<string | null | undefined> {
+  const resolved = await openClawRuntime.sessions.resolve({
+    config: params.cfg,
+    selector: params.selector,
+  });
+  if (!resolved.ok) {
+    params.respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.INVALID_REQUEST, resolved.error.message),
+    );
+    return undefined;
+  }
+  return resolved.value?.key ?? null;
+}
+
 export function rejectPluginRuntimeSessionOwnershipMismatch(params: {
   action: PluginSessionOwnershipAction;
   client: GatewayClient | null;
@@ -190,7 +219,7 @@ export function resolveGatewaySessionTargetFromKey(
   cfg: OpenClawConfig,
   opts?: { agentId?: string },
 ) {
-  const target = resolveGatewaySessionStoreTarget({
+  const target = resolveSessionStoreTarget({
     cfg,
     key,
     ...(opts?.agentId ? { agentId: opts.agentId } : {}),
@@ -203,7 +232,7 @@ export function loadAccessorSessionEntryForGatewayTarget(params: {
   cfg: OpenClawConfig;
   agentId?: string;
 }) {
-  const target = resolveGatewaySessionStoreTargetWithStore({
+  const target = resolveSessionStoreTargetWithStore({
     cfg: params.cfg,
     key: params.key,
     clone: false,
@@ -246,7 +275,7 @@ export function loadSessionEntriesForTarget(params: {
   cfg: OpenClawConfig;
   agentId?: string;
 }) {
-  const target = resolveGatewaySessionStoreTargetWithStore({
+  const target = resolveSessionStoreTargetWithStore({
     cfg: params.cfg,
     key: params.key,
     clone: false,

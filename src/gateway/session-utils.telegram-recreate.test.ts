@@ -4,7 +4,6 @@
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MsgContext } from "../auto-reply/templating.js";
-import { loadCombinedSessionStoreForGateway } from "../config/sessions/combined-store-gateway.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
@@ -13,12 +12,13 @@ import {
   updateSessionLastRoute,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadCombinedSessionStore } from "../sessions/session-combined-store.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../utils/delivery-context.shared.js";
-import { listSessionsFromStore } from "./session-utils.js";
+import { listSessionsFromStore } from "./session-utils-list.js";
 
 const TELEGRAM_DIRECT_KEY = "agent:main:telegram:direct:7463849194";
 
@@ -106,7 +106,7 @@ describe("Telegram direct session recreation after delete", () => {
       ...cfg,
       session: { ...cfg.session, store: storePath },
     } satisfies OpenClawConfig;
-    const loaded = loadCombinedSessionStoreForGateway(runtimeCfg, { agentId: "main" });
+    const loaded = loadCombinedSessionStore(runtimeCfg, { agentId: "main" });
     const listed = listSessionsFromStore({
       cfg: runtimeCfg,
       storePath: loaded.storePath,
