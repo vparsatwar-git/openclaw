@@ -50,9 +50,21 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     workspaceDir: params.resolvedWorkspace,
     warn: (message) => log.warn(message),
   });
+  const completedBootstrapScope =
+    attempt.sessionTarget?.agentId &&
+    attempt.sessionTarget.sessionId &&
+    attempt.sessionTarget.sessionKey &&
+    attempt.sessionTarget.storePath
+      ? {
+          agentId: attempt.sessionTarget.agentId,
+          sessionId: attempt.sessionTarget.sessionId,
+          sessionKey: attempt.sessionTarget.sessionKey,
+          storePath: attempt.sessionTarget.storePath,
+        }
+      : undefined;
   let completedBootstrapTurn: boolean | undefined;
-  const hasCompletedBootstrapTurnForAttempt = async (sessionFile: string) => {
-    completedBootstrapTurn ??= await hasCompletedBootstrapTurn(sessionFile);
+  const hasCompletedBootstrapTurnForAttempt = async () => {
+    completedBootstrapTurn ??= await hasCompletedBootstrapTurn(completedBootstrapScope);
     return completedBootstrapTurn;
   };
   const resolveBootstrapRouting = (bootstrapFiles?: readonly WorkspaceBootstrapFile[]) =>
@@ -72,7 +84,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     !suppressAmbientContext &&
     contextInjectionMode === "continuation-skip" &&
     !isHeartbeatLifecycleRunKind(attempt.bootstrapContextRunKind) &&
-    (await hasCompletedBootstrapTurnForAttempt(attempt.sessionFile));
+    (await hasCompletedBootstrapTurnForAttempt());
   let preloadedBootstrapFiles: WorkspaceBootstrapFile[] | undefined;
   let bootstrapRouting =
     shouldProbeContinuationSkip || suppressAmbientContext || contextInjectionMode === "never"
@@ -108,7 +120,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     bootstrapContextMode: attempt.bootstrapContextMode,
     bootstrapContextRunKind: attempt.bootstrapContextRunKind ?? "default",
     bootstrapMode,
-    sessionFile: attempt.sessionFile,
     hasCompletedBootstrapTurn: hasCompletedBootstrapTurnForAttempt,
     resolveBootstrapContextForRun: async () => {
       const bootstrapFiles =

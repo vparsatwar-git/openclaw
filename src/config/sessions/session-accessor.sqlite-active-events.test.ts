@@ -20,6 +20,7 @@ import {
   readSessionTranscriptMessageEventPage,
   SessionTranscriptProjectionUnavailableError,
 } from "./session-accessor.sqlite-active-events.js";
+import { readSessionTranscriptBoundedActiveEventTail } from "./session-accessor.sqlite-bounded-active-tail.js";
 import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
@@ -224,6 +225,61 @@ describe("SQLite active transcript event projection", () => {
     expect(page.scannedMessages).toBe(2);
     expect(page.serializedBytes).toBeLessThanOrEqual(512);
     expect(page.events.map(({ event }) => (event as { id?: unknown }).id)).toEqual(["small"]);
+  });
+
+  it("bounds continuous active event tails by count and serialized bytes", async () => {
+    await persistSessionTranscriptTurn(scope, {
+      messages: [
+        {
+          eventId: "oldest",
+          parentId: null,
+          message: { role: "user", content: "x".repeat(16_384) },
+        },
+        {
+          eventId: "middle",
+          parentId: "oldest",
+          message: { role: "assistant", content: "middle" },
+        },
+        {
+          eventId: "newest",
+          parentId: "middle",
+          message: { role: "user", content: "newest" },
+        },
+      ],
+      touchSessionEntry: false,
+    });
+
+    expect(
+      readSessionTranscriptBoundedActiveEventTail(scope, {
+        maxBytes: 1_000_000,
+        maxEvents: 2,
+      }).map((event) => (event as { id?: unknown }).id),
+    ).toEqual(["middle", "newest"]);
+
+    expect(
+      readSessionTranscriptBoundedActiveEventTail(scope, {
+        maxBytes: 4_096,
+        maxEvents: 10,
+      }).map((event) => (event as { id?: unknown }).id),
+    ).toEqual(["middle", "newest"]);
+
+    await persistSessionTranscriptTurn(scope, {
+      messages: [
+        {
+          eventId: "oversized",
+          parentId: "newest",
+          message: { role: "assistant", content: "x".repeat(16_384) },
+        },
+      ],
+      touchSessionEntry: false,
+    });
+
+    expect(
+      readSessionTranscriptBoundedActiveEventTail(scope, {
+        maxBytes: 512,
+        maxEvents: 10,
+      }),
+    ).toEqual([]);
   });
 
   it("fails fast and schedules maintenance when out-of-band state is dirty", async () => {

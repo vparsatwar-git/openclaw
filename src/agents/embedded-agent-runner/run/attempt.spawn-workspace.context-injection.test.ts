@@ -36,7 +36,6 @@ async function resolveBootstrapContext(params: {
     bootstrapContextMode: params.bootstrapContextMode ?? "full",
     bootstrapContextRunKind: params.bootstrapContextRunKind ?? "default",
     bootstrapMode: params.bootstrapMode ?? "none",
-    sessionFile: "/tmp/session.jsonl",
     hasCompletedBootstrapTurn,
     resolveBootstrapContextForRun,
   });
@@ -59,7 +58,7 @@ describe("embedded attempt context injection", () => {
     expect(result.isContinuationTurn).toBe(true);
     expect(result.bootstrapFiles).toStrictEqual([]);
     expect(result.contextFiles).toStrictEqual([]);
-    expect(hasCompletedBootstrapTurn).toHaveBeenCalledWith("/tmp/session.jsonl");
+    expect(hasCompletedBootstrapTurn).toHaveBeenCalledOnce();
     expect(resolveBootstrapContextForRun).not.toHaveBeenCalled();
   });
 
@@ -179,6 +178,48 @@ describe("embedded attempt context injection", () => {
     expect(result.bootstrapFiles).toEqual([{ name: "AGENTS.md", content: "bootstrap context" }]);
   });
 
+  it("records full context injection for an already-completed workspace", async () => {
+    const resolver = vi.fn(async () => ({
+      bootstrapFiles: [{ name: "AGENTS.md", content: "workspace rules" }],
+      contextFiles: [{ path: "AGENTS.md", content: "workspace rules" }],
+    }));
+
+    const { result } = await resolveBootstrapContext({
+      contextInjectionMode: "continuation-skip",
+      bootstrapContextMode: "full",
+      bootstrapMode: "none",
+      completed: false,
+      resolver,
+    });
+
+    expect(result.isContinuationTurn).toBe(false);
+    expect(result.shouldRecordCompletedBootstrapTurn).toBe(true);
+    expect(result.contextFiles).toEqual([{ path: "AGENTS.md", content: "workspace rules" }]);
+  });
+
+  it("does not record normal full-context turns when continuation skipping is disabled", async () => {
+    const { result } = await resolveBootstrapContext({
+      contextInjectionMode: "always",
+      bootstrapContextMode: "full",
+      bootstrapMode: "none",
+    });
+
+    expect(result.shouldRecordCompletedBootstrapTurn).toBe(false);
+  });
+
+  it("records a completed continuation turn when the current context set is empty", async () => {
+    const { result } = await resolveBootstrapContext({
+      contextInjectionMode: "continuation-skip",
+      bootstrapContextMode: "full",
+      bootstrapMode: "none",
+      completed: false,
+    });
+
+    expect(result.shouldRecordCompletedBootstrapTurn).toBe(true);
+    expect(result.bootstrapFiles).toStrictEqual([]);
+    expect(result.contextFiles).toStrictEqual([]);
+  });
+
   it.each(["heartbeat", "commitment-only"] as const)(
     "does not record full bootstrap completion for %s runs",
     async (bootstrapContextRunKind) => {
@@ -201,8 +242,19 @@ describe("embedded attempt context injection", () => {
       });
 
     expect(result.isContinuationTurn).toBe(true);
-    expect(hasCompletedBootstrapTurn).toHaveBeenCalledWith("/tmp/session.jsonl");
+    expect(hasCompletedBootstrapTurn).toHaveBeenCalledOnce();
     expect(resolveBootstrapContextForRun).not.toHaveBeenCalled();
+    expect(result.shouldRecordCompletedBootstrapTurn).toBe(false);
+  });
+
+  it("does not record an incomplete limited bootstrap turn", async () => {
+    const { result } = await resolveBootstrapContext({
+      contextInjectionMode: "continuation-skip",
+      bootstrapMode: "limited",
+      completed: false,
+    });
+
+    expect(result.isContinuationTurn).toBe(false);
     expect(result.shouldRecordCompletedBootstrapTurn).toBe(false);
   });
 
