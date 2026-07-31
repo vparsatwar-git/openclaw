@@ -345,6 +345,10 @@ describe("claws cli", () => {
     const claws = program.commands.find((command) => command.name() === "claws");
 
     expect(claws?.commands.map((command) => command.name())).toEqual([
+      "create",
+      "validate",
+      "dev",
+      "build",
       "inspect",
       "add",
       "status",
