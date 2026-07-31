@@ -221,15 +221,26 @@ export function createSubagentRegistryLifecycleCleanup(
     }
     if (didAnnounce) {
       const delivery = ensureDeliveryState(entry);
+      const visibleDeliveryError =
+        delivery.status === "failed" || delivery.visibleStatus === "failed"
+          ? (delivery.visibleError ?? getDeliveryLastError(entry) ?? "visible delivery failed")
+          : undefined;
       const shouldCreditDelivery =
         !options?.skipAnnounce ||
         delivery.status === "delivered" ||
+        delivery.status === "failed" ||
+        typeof delivery.requesterWakeDeliveredAt === "number" ||
         typeof delivery.announcedAt === "number";
       if (shouldCreditDelivery) {
-        const deliveredAt = delivery.deliveredAt ?? delivery.announcedAt ?? Date.now();
-        delivery.status = "delivered";
+        const deliveredAt =
+          delivery.deliveredAt ??
+          delivery.announcedAt ??
+          delivery.requesterWakeDeliveredAt ??
+          Date.now();
+        delivery.status = visibleDeliveryError ? "failed" : "delivered";
         delivery.deliveredAt = deliveredAt;
         delivery.announcedAt = delivery.announcedAt ?? deliveredAt;
+        delivery.lastError = visibleDeliveryError;
         if (!options?.skipAnnounce) {
           delivery.announcedAt = deliveredAt;
           params.persist(runId);
@@ -238,17 +249,18 @@ export function createSubagentRegistryLifecycleCleanup(
       clearPendingFinalDelivery(entry);
       const finalDelivery = ensureDeliveryState(entry);
       if (shouldCreditDelivery) {
-        finalDelivery.status = "delivered";
+        finalDelivery.status = visibleDeliveryError ? "failed" : "delivered";
         finalDelivery.suspendedAt = undefined;
         finalDelivery.suspendedReason = undefined;
+        finalDelivery.lastError = visibleDeliveryError;
       }
       if (shouldCreditDelivery && !options?.skipDeliveryStatus) {
         safeSetSubagentTaskDeliveryStatus({
           entry,
-          deliveryStatus: "delivered",
+          deliveryStatus: visibleDeliveryError ? "failed" : "delivered",
+          deliveryError: visibleDeliveryError,
         });
       }
-      finalDelivery.lastError = undefined;
       finalDelivery.lastDropReason = undefined;
       entry.wakeOnDescendantSettle = undefined;
       const completion = ensureCompletionState(entry);
@@ -375,7 +387,17 @@ export function createSubagentRegistryLifecycleCleanup(
       return false;
     }
     const cleanup = entry.cleanup;
-    if (typeof entry.delivery?.announcedAt === "number" || entry.delivery?.status === "delivered") {
+    const delivery = entry.delivery;
+    const hasTerminalVisibleFailure =
+      delivery?.status === "failed" &&
+      typeof delivery.requesterWakeDeliveredAt === "number" &&
+      delivery.visibleRequired === true &&
+      delivery.visibleStatus === "failed";
+    if (
+      typeof delivery?.announcedAt === "number" ||
+      delivery?.status === "delivered" ||
+      hasTerminalVisibleFailure
+    ) {
       if (!beginSubagentCleanup(runId)) {
         return false;
       }
@@ -500,25 +522,34 @@ export function createSubagentRegistryLifecycleCleanup(
               return true;
             }
           : undefined,
-      onDeliveryResult: (delivery) => {
+      onDeliveryResult: (deliveryResult) => {
         if (!isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
           retireSupersededCleanupInBackground(runId, entry, cleanupGeneration);
           return;
         }
-        recordAnnounceDeliveryResult(entry, delivery);
-        if (delivery.delivered) {
+        recordAnnounceDeliveryResult(entry, deliveryResult);
+        if (deliveryResult.delivered) {
           const deliveryState = ensureDeliveryState(entry);
-          if (deliveryState.lastError !== undefined) {
+          const visibleDeliveryError =
+            deliveryResult.visibleDeliveryStatus === "failed"
+              ? (deliveryResult.visibleDeliveryError ??
+                deliveryResult.error ??
+                "visible delivery failed")
+              : undefined;
+          if (visibleDeliveryError) {
+            deliveryState.lastError = visibleDeliveryError;
+            params.persist(runId);
+          } else if (deliveryState.lastError !== undefined) {
             deliveryState.lastError = undefined;
             params.persist(runId);
           }
           latestDeliveryError = undefined;
           return;
         }
-        if (delivery.path === "none") {
+        if (deliveryResult.path === "none") {
           ensureDeliveryState(entry).lastDropReason = "sink_unavailable";
         }
-        latestDeliveryError = formatAnnounceDeliveryError(delivery);
+        latestDeliveryError = formatAnnounceDeliveryError(deliveryResult);
         if (ensureDeliveryState(entry).lastError !== latestDeliveryError) {
           ensureDeliveryState(entry).lastError = latestDeliveryError;
           params.persist(runId);

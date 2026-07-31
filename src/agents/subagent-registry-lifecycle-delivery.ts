@@ -68,6 +68,37 @@ export function createSubagentRegistryLifecycleDelivery(
     if (typeof delivery.enqueuedAt === "number") {
       deliveryState.enqueuedAt ??= delivery.enqueuedAt;
     }
+    if (delivery.requesterWakeStatus === "delivered") {
+      deliveryState.requesterWakeDeliveredAt =
+        typeof delivery.deliveredAt === "number" ? delivery.deliveredAt : Date.now();
+    }
+    if (delivery.visibleDeliveryRequired !== undefined) {
+      deliveryState.visibleRequired = delivery.visibleDeliveryRequired;
+    }
+    if (delivery.visibleDeliveryStatus !== undefined) {
+      deliveryState.visibleStatus = delivery.visibleDeliveryStatus;
+      deliveryState.visibleError =
+        delivery.visibleDeliveryStatus === "failed"
+          ? (delivery.visibleDeliveryError ?? delivery.error ?? null)
+          : undefined;
+    }
+    if (
+      delivery.terminal === true &&
+      delivery.requesterWakeStatus === "delivered" &&
+      delivery.visibleDeliveryRequired === true &&
+      delivery.visibleDeliveryStatus === "failed"
+    ) {
+      // A terminal requester turn must survive restart as cleanup-only state;
+      // replaying it can duplicate tools or visible output.
+      const requesterWakeDeliveredAt =
+        deliveryState.requesterWakeDeliveredAt ??
+        (typeof delivery.deliveredAt === "number" ? delivery.deliveredAt : Date.now());
+      deliveryState.requesterWakeDeliveredAt = requesterWakeDeliveredAt;
+      deliveryState.announcedAt ??= requesterWakeDeliveredAt;
+      deliveryState.status = "failed";
+      deliveryState.lastError =
+        delivery.visibleDeliveryError ?? delivery.error ?? "visible delivery failed";
+    }
     if (delivery.delivered) {
       const deliveredAt =
         typeof delivery.deliveredAt === "number" ? delivery.deliveredAt : Date.now();
