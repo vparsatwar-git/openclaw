@@ -80,6 +80,7 @@ type WorkspaceFileRow = {
   target_path: string;
   source_path: string;
   content_digest: string;
+  role: "reference" | null;
   status: "pending" | "complete" | "failed";
   created_at_ms: number | bigint;
   updated_at_ms: number | bigint;
@@ -89,7 +90,7 @@ function readWorkspaceFileRows(agentId: string, root: string) {
   const rows = openOpenClawStateDatabase({ env: stateEnv(root) })
     .db.prepare(
       `SELECT schema_version, agent_id, workspace, target_path, source_path,
-              content_digest, status, created_at_ms, updated_at_ms
+              content_digest, role, status, created_at_ms, updated_at_ms
          FROM claw_workspace_files
         WHERE agent_id = ?
         ORDER BY target_path`,
@@ -102,6 +103,7 @@ function readWorkspaceFileRows(agentId: string, root: string) {
     path: row.target_path,
     sourcePath: row.source_path,
     contentDigest: row.content_digest,
+    role: row.role ?? undefined,
     status: row.status,
     createdAtMs: Number(row.created_at_ms),
     updatedAtMs: Number(row.updated_at_ms),
@@ -157,8 +159,59 @@ describe("createClawWorkspaceFiles", () => {
     );
   });
 
+  it("keeps plan integrity stable across equivalent artifact extraction roots", async () => {
+    const root = tempDirs.make("openclaw-claw-integrity-");
+    const firstRoot = join(root, "preview");
+    const secondRoot = join(root, "apply");
+    const workspace = join(root, "workspace-agent");
+    await writeSource(firstRoot, "content/AGENTS.md", "# Agent\n");
+    await writeSource(secondRoot, "content/AGENTS.md", "# Agent\n");
+    const parsed = parseClawManifest({
+      schemaVersion: 1,
+      agent: { id: "workspace-agent" },
+      workspace: { bootstrapFiles: { "AGENTS.md": { source: "content/AGENTS.md" } } },
+    });
+    if (!parsed.ok) {
+      throw new Error(JSON.stringify(parsed.diagnostics));
+    }
+    const source = (packageRoot: string): ClawSourceIdentity => ({
+      kind: "package",
+      name: "@acme/workspace-agent",
+      version: "1.0.0",
+      packageRoot,
+      manifestPath: join(packageRoot, "openclaw.claw.json"),
+      integrityKind: "artifact",
+      integrity: "sha256:immutable-artifact",
+      byteLength: 1,
+    });
+
+    const preview = await buildClawAddPlan({
+      manifest: parsed.manifest,
+      source: source(firstRoot),
+      context: { workspace },
+    });
+    const apply = await buildClawAddPlan({
+      manifest: parsed.manifest,
+      source: source(secondRoot),
+      context: { workspace },
+    });
+    const previewFile = preview.actions.find((action) => action.kind === "workspaceFile");
+    const applyFile = apply.actions.find((action) => action.kind === "workspaceFile");
+
+    expect(previewFile?.source).not.toBe(applyFile?.source);
+    expect(previewFile?.digest).toBe(applyFile?.digest);
+    expect(preview.planIntegrity).toBe(apply.planIntegrity);
+  });
+
   it("creates canonical bootstrap and supporting files and records their hashes", async () => {
     const { root, workspace, plan } = await makePlan();
+    const policyAction = plan.actions.find(
+      (action) => action.kind === "workspaceFile" && action.id === "reference/policy.md",
+    );
+    if (!policyAction) {
+      throw new Error("expected supporting-file action");
+    }
+    policyAction.details = { ...policyAction.details, role: "reference" };
 
     const records = await createClawWorkspaceFiles(plan, { env: stateEnv(root), nowMs: 10 });
 
@@ -180,6 +233,7 @@ describe("createClawWorkspaceFiles", () => {
       expect.objectContaining({
         agentId: "workspace-agent",
         path: "reference/policy.md",
+        role: "reference",
       }),
     ]);
     expect(readWorkspaceFileRows("workspace-agent", root)).toEqual(records);

@@ -129,7 +129,81 @@ function targetSource(root: string, version: string, integrity: string): ClawSou
   };
 }
 
+function workerUpdateContext(current: Awaited<ReturnType<typeof fixture>>) {
+  return {
+    agentId: "worker",
+    config: current.config,
+    sourceMcpServers: current.config.mcp?.servers ?? {},
+    stateOptions: { env: current.env },
+    packagePreflight,
+  };
+}
+
 describe("buildClawUpdatePlan", () => {
+  it("relocates a v1 plugin package into a v2 extension edge without planning reinstall", async () => {
+    const current = await fixture();
+    const parsed = parseClawManifest({
+      ...current.manifest,
+      packages: current.manifest.packages.filter((pkg) => pkg.ref !== "obsolete"),
+    });
+    if (!parsed.ok) {
+      throw new Error(JSON.stringify(parsed.diagnostics));
+    }
+
+    const plan = await buildClawUpdatePlan({
+      targetManifest: parsed.manifest,
+      targetOpenClawProfile: {
+        schemaVersion: 2,
+        agent: {},
+        extensions: [
+          {
+            id: "obsolete-tools",
+            kind: "plugin",
+            format: "claude",
+            source: "clawhub",
+            ref: "obsolete",
+            version: "1.0.0",
+          },
+        ],
+      },
+      targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
+      ...workerUpdateContext(current),
+      stateOptions: {
+        env: current.env,
+        packageDeps: {
+          resolvePlugin: async () => ({
+            status: "found" as const,
+            pluginId: "obsolete",
+            installedVersion: "1.0.0",
+            record: { source: "clawhub", integrity: `sha256:${"a".repeat(64)}` },
+          }),
+        },
+      },
+      packagePreflight: async () => ({
+        ok: true,
+        action: "reuse",
+        integrity: `sha256:${"a".repeat(64)}`,
+        installId: "obsolete",
+        detectedFormat: "claude",
+        mapped: ["skills"],
+        unavailable: ["agents"],
+        adapterIdentity: "openclaw/test",
+      }),
+    });
+
+    expect(plan.actions).toContainEqual(
+      expect.objectContaining({
+        kind: "package",
+        id: "plugin:obsolete",
+        action: "change",
+        reason: expect.stringContaining("without reinstalling"),
+      }),
+    );
+    expect(plan.actions).not.toContainEqual(
+      expect.objectContaining({ kind: "package", id: "plugin:obsolete", action: "release" }),
+    );
+  });
+
   it("plans missing package restoration without mutating state", async () => {
     const current = await fixture();
     const beforeConfig = structuredClone(current.config);
@@ -139,13 +213,9 @@ describe("buildClawUpdatePlan", () => {
     const beforeStat = await stat(databasePath);
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: current.manifest,
       targetSource: current.source,
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan).toMatchObject({
@@ -174,13 +244,10 @@ describe("buildClawUpdatePlan", () => {
     const current = await fixture();
 
     const plan = await buildClawUpdatePlan({
+      ...workerUpdateContext(current),
       agentId: "@acme/worker",
       targetManifest: current.manifest,
       targetSource: current.source,
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
     });
 
     expect(plan).toMatchObject({ found: true, agentId: "worker", blockers: [] });
@@ -189,18 +256,83 @@ describe("buildClawUpdatePlan", () => {
     );
   });
 
+  it("plans setup personalization when upgrading to a setup schema target", async () => {
+    const current = await fixture();
+    await writeFile(join(current.root, "USER.md.tmpl"), "Seed once\n", "utf8");
+    const parsed = parseClawManifest({
+      ...current.manifest,
+      schemaVersion: 2,
+      packages: current.manifest.packages.filter((pkg) => pkg.kind === "skill"),
+      setup: { inputs: [] },
+      personalization: {
+        seeds: [{ source: "USER.md.tmpl", destination: "USER.md" }],
+      },
+    });
+    if (!parsed.ok) {
+      throw new Error(JSON.stringify(parsed.diagnostics));
+    }
+
+    const plan = await buildClawUpdatePlan({
+      targetManifest: parsed.manifest,
+      targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
+      ...workerUpdateContext(current),
+    });
+
+    expect(plan.blockers).toEqual([]);
+    expect(plan.actions).toContainEqual(
+      expect.objectContaining({
+        kind: "personalizationSeed",
+        id: "USER.md",
+        action: "add",
+        blocked: false,
+      }),
+    );
+    expect(plan.setup?.createdSeeds).toEqual(["USER.md"]);
+  });
+
+  it("uses the profile extension path when update preflight fails", async () => {
+    const current = await fixture();
+    const plan = await buildClawUpdatePlan({
+      targetManifest: current.manifest,
+      targetOpenClawProfile: {
+        schemaVersion: 2,
+        agent: {},
+        extensions: [
+          {
+            id: "reviewer",
+            kind: "plugin",
+            format: "claude",
+            source: "clawhub",
+            ref: "reviewer",
+            version: "1.0.0",
+          },
+        ],
+      },
+      targetSource: current.source,
+      ...workerUpdateContext(current),
+      packagePreflight: async (pkg) =>
+        pkg.ref === "reviewer"
+          ? { ok: false, code: "extension_unavailable", message: "Extension is unavailable." }
+          : packagePreflight(pkg),
+    });
+
+    expect(plan.blockers).toContainEqual(
+      expect.objectContaining({
+        code: "extension_unavailable",
+        path: "$.metadata.openclaw.config.extensions[0]",
+      }),
+    );
+    expect(plan.blockers.every((entry) => !entry.path.includes("[-1]"))).toBe(true);
+  });
+
   it("plans restoration when the owned agent entry is missing", async () => {
     const current = await fixture();
     current.config.agents = { ...current.config.agents, entries: {} };
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: current.manifest,
       targetSource: current.source,
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     const agentAction = plan.actions.find(
@@ -215,13 +347,9 @@ describe("buildClawUpdatePlan", () => {
     await rm(join(current.root, "workspace-worker"), { recursive: true, force: true });
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: current.manifest,
       targetSource: current.source,
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.actions).toEqual(
@@ -289,7 +417,6 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetOpenClawProfile: {
         schemaVersion: 1,
@@ -299,10 +426,7 @@ describe("buildClawUpdatePlan", () => {
         },
       },
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.summary).toMatchObject({
@@ -400,11 +524,9 @@ describe("buildClawUpdatePlan", () => {
       }
 
       const plan = await buildClawUpdatePlan({
-        agentId: "worker",
+        ...workerUpdateContext(current),
         targetManifest: parsed.manifest,
         targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-        config: current.config,
-        sourceMcpServers: current.config.mcp?.servers ?? {},
         stateOptions: {
           env: current.env,
           packageDeps: {
@@ -423,7 +545,6 @@ describe("buildClawUpdatePlan", () => {
                   },
           },
         },
-        packagePreflight,
       });
 
       expect(plan.actions).toContainEqual(
@@ -457,13 +578,9 @@ describe("buildClawUpdatePlan", () => {
       .run();
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: current.manifest,
       targetSource: current.source,
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.actions).toEqual(
@@ -499,13 +616,9 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     for (const [kind, id] of [
@@ -577,13 +690,9 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.actions).toEqual(
@@ -633,13 +742,9 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.actions).toEqual(
@@ -676,13 +781,9 @@ describe("buildClawUpdatePlan", () => {
     delete current.config.mcp!.servers!.docs;
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: current.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.actions).toEqual(
@@ -716,11 +817,9 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
+      ...workerUpdateContext(current),
       stateOptions: {
         env: current.env,
         packageDeps: {
@@ -739,7 +838,6 @@ describe("buildClawUpdatePlan", () => {
           }),
         },
       },
-      packagePreflight,
     });
 
     expect(plan.actions).toContainEqual(
@@ -788,11 +886,9 @@ describe("buildClawUpdatePlan", () => {
           };
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
+      ...workerUpdateContext(current),
       stateOptions: {
         env: current.env,
         packageDeps: {
@@ -867,13 +963,9 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const plan = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
 
     expect(plan.actions).toContainEqual(
@@ -911,13 +1003,9 @@ describe("buildClawUpdatePlan", () => {
     }
 
     const shared = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
     expect(shared.actions).toContainEqual(
       expect.objectContaining({ kind: "mcpServer", id: "docs", action: "release", blocked: false }),
@@ -933,13 +1021,9 @@ describe("buildClawUpdatePlan", () => {
       )
       .run();
     const independent = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: parsed.manifest,
       targetSource: targetSource(current.root, "2.0.0", "sha256:target"),
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
     expect(independent.actions).toContainEqual(
       expect.objectContaining({ kind: "mcpServer", id: "docs", action: "release", blocked: false }),
@@ -949,24 +1033,17 @@ describe("buildClawUpdatePlan", () => {
   it("fails closed for missing agents and mismatched package identity", async () => {
     const current = await fixture();
     const missing = await buildClawUpdatePlan({
+      ...workerUpdateContext(current),
       agentId: "missing",
       targetManifest: current.manifest,
       targetSource: current.source,
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
     });
     expect(missing.blockers).toContainEqual(expect.objectContaining({ code: "claw_not_found" }));
 
     const mismatch = await buildClawUpdatePlan({
-      agentId: "worker",
       targetManifest: current.manifest,
       targetSource: { ...current.source, name: "@other/worker" },
-      config: current.config,
-      sourceMcpServers: current.config.mcp?.servers ?? {},
-      stateOptions: { env: current.env },
-      packagePreflight,
+      ...workerUpdateContext(current),
     });
     expect(mismatch.blockers).toContainEqual(
       expect.objectContaining({ code: "claw_identity_mismatch" }),
