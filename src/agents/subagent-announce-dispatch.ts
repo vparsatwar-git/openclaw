@@ -20,6 +20,11 @@ type SubagentAnnounceSteerOutcome =
 
 /** Result of trying to deliver a subagent announcement. */
 export type SubagentAnnounceDeliveryResult = {
+  /**
+   * Legacy handoff credit. A terminal requester wake can be delivered even
+   * when a separately required visible delivery failed; inspect the split
+   * requester/visible fields before treating this as end-to-end success.
+   */
   delivered: boolean;
   path: SubagentDeliveryPath;
   deliveredAt?: number;
@@ -28,6 +33,10 @@ export type SubagentAnnounceDeliveryResult = {
   error?: string;
   terminal?: boolean;
   missingMediaUrls?: string[];
+  requesterWakeStatus?: "pending" | "delivered" | "failed";
+  visibleDeliveryRequired?: boolean;
+  visibleDeliveryStatus?: "not_required" | "pending" | "delivered" | "failed";
+  visibleDeliveryError?: string;
   phases?: SubagentAnnounceDispatchPhaseResult[];
 };
 
@@ -41,6 +50,10 @@ type SubagentAnnounceDispatchPhaseResult = {
   enqueuedAt?: number;
   reason?: SubagentAnnounceDeliveryFailureReason;
   error?: string;
+  requesterWakeStatus?: "pending" | "delivered" | "failed";
+  visibleDeliveryRequired?: boolean;
+  visibleDeliveryStatus?: "not_required" | "pending" | "delivered" | "failed";
+  visibleDeliveryError?: string;
 };
 
 /** Converts a steer outcome into the shared delivery result shape. */
@@ -81,6 +94,10 @@ export async function runSubagentAnnounceDispatch(params: {
       enqueuedAt: result.enqueuedAt,
       ...(result.reason ? { reason: result.reason } : {}),
       error: result.error,
+      requesterWakeStatus: result.requesterWakeStatus,
+      visibleDeliveryRequired: result.visibleDeliveryRequired,
+      visibleDeliveryStatus: result.visibleDeliveryStatus,
+      visibleDeliveryError: result.visibleDeliveryError,
     });
   };
   const withPhases = (result: SubagentAnnounceDeliveryResult): SubagentAnnounceDeliveryResult => ({
