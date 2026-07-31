@@ -38,7 +38,7 @@ import {
 } from "./stranded-reply-recovery.js";
 import { createTypingSignaler } from "./typing-mode.js";
 
-export type FollowupDeliveryOutcome = "none" | "error" | "non_error";
+type FollowupDeliveryOutcome = "none" | "error" | "non_error";
 
 export function isCleanFollowupTerminalPayload(payload: ReplyPayload): boolean {
   return (

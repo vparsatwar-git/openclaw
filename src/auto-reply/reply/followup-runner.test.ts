@@ -348,7 +348,11 @@ describe("createFollowupRunner", () => {
   it("discards buffered failed progress after a clean final is delivered", async () => {
     const turn = createTurn();
     const execution = createRejectedExecution();
+    const discardFailed = vi.fn();
+    const flushFailed = vi.fn(async () => false);
     execution.progress.hasPendingFailed = vi.fn(() => true);
+    execution.progress.discardFailed = discardFailed;
+    execution.progress.flushFailed = flushFailed;
     state.admit.mockResolvedValue({ kind: "admitted", turn });
     state.execute.mockResolvedValue(execution);
     state.account.mockResolvedValue(undefined);
@@ -361,14 +365,18 @@ describe("createFollowupRunner", () => {
       defaultModel: "claude",
     })(turn.queued);
 
-    expect(execution.progress.discardFailed).toHaveBeenCalledOnce();
-    expect(execution.progress.flushFailed).not.toHaveBeenCalled();
+    expect(discardFailed).toHaveBeenCalledOnce();
+    expect(flushFailed).not.toHaveBeenCalled();
   });
 
   it("flushes buffered failed progress when a clean final is not delivered", async () => {
     const turn = createTurn();
     const execution = createRejectedExecution();
+    const discardFailed = vi.fn();
+    const flushFailed = vi.fn(async () => false);
     execution.progress.hasPendingFailed = vi.fn(() => true);
+    execution.progress.discardFailed = discardFailed;
+    execution.progress.flushFailed = flushFailed;
     state.admit.mockResolvedValue({ kind: "admitted", turn });
     state.execute.mockResolvedValue(execution);
     state.account.mockResolvedValue(undefined);
@@ -381,15 +389,16 @@ describe("createFollowupRunner", () => {
       defaultModel: "claude",
     })(turn.queued);
 
-    expect(execution.progress.discardFailed).not.toHaveBeenCalled();
-    expect(execution.progress.flushFailed).toHaveBeenCalledOnce();
+    expect(discardFailed).not.toHaveBeenCalled();
+    expect(flushFailed).toHaveBeenCalledOnce();
   });
 
   it("uses visible buffered failure instead of duplicating a terminal fallback", async () => {
     const turn = createTurn();
     const execution = createRejectedExecution();
+    const flushFailed = vi.fn(async () => true);
     execution.progress.hasPendingFailed = vi.fn(() => true);
-    execution.progress.flushFailed = vi.fn(async () => true);
+    execution.progress.flushFailed = flushFailed;
     const terminalFailurePayload = { text: "terminal failure", isError: true };
     state.admit.mockResolvedValue({ kind: "admitted", turn });
     state.execute.mockResolvedValue(execution);
@@ -405,7 +414,7 @@ describe("createFollowupRunner", () => {
       defaultModel: "claude",
     })(turn.queued);
 
-    expect(execution.progress.flushFailed).toHaveBeenCalledOnce();
+    expect(flushFailed).toHaveBeenCalledOnce();
     expect(state.deliver).not.toHaveBeenCalled();
   });
 });
