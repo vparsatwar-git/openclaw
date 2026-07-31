@@ -229,12 +229,13 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
       switch (targetedClaimOutcome.status) {
         case "handled": {
           const transcriptOwner = await persistPluginBindingUserTurn();
+          let bindingReplyDelivered = false;
           if (targetedClaimOutcome.result.reply && shouldDeliverPluginBindingReply) {
             // A bound plugin's reply is the explicit output for this claimed turn,
             // not an automatic agent final; message-tool-only suppression must not
             // turn normal user-request bindings into silent channel responses.
             // Ambient room events keep the same privacy guard as final replies.
-            await deliverBindingPayload(
+            bindingReplyDelivered = await deliverBindingPayload(
               targetedClaimOutcome.result.reply,
               "terminal",
               transcriptOwner,
@@ -246,9 +247,13 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
           completeDispatchReplyOperation();
           return {
             status: "complete" as const,
+            // Routed binding deliveries bypass the dispatcher counters, so the
+            // observed-delivery signal keeps a delivered reply from reading as a
+            // silent zero-count turn.
             result: attachSourceReplyDeliveryMode({
               queuedFinal: false,
               counts: dispatcher.getQueuedCounts(),
+              ...(bindingReplyDelivered ? { observedReplyDelivery: true } : {}),
             }),
           };
         }
@@ -290,7 +295,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         }
         case "declined": {
           const transcriptOwner = await persistPluginBindingUserTurn();
-          await sendBindingNotice(
+          const declineNoticeDelivered = await sendBindingNotice(
             { text: buildPluginBindingDeclinedText(pluginOwnedBinding) },
             "terminal",
             transcriptOwner,
@@ -304,6 +309,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
             result: attachSourceReplyDeliveryMode({
               queuedFinal: false,
               counts: dispatcher.getQueuedCounts(),
+              ...(declineNoticeDelivered ? { observedReplyDelivery: true } : {}),
             }),
           };
         }
@@ -312,7 +318,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
           logVerbose(
             `plugin-bound inbound claim failed for ${pluginOwnedBinding.pluginId}: ${targetedClaimOutcome.error}`,
           );
-          await sendBindingNotice(
+          const errorNoticeDelivered = await sendBindingNotice(
             { text: buildPluginBindingErrorText(pluginOwnedBinding) },
             "terminal",
             transcriptOwner,
@@ -326,6 +332,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
             result: attachSourceReplyDeliveryMode({
               queuedFinal: false,
               counts: dispatcher.getQueuedCounts(),
+              ...(errorNoticeDelivered ? { observedReplyDelivery: true } : {}),
             }),
           };
         }
