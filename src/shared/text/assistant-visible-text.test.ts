@@ -1,5 +1,6 @@
 // Assistant visible text tests cover extracting user-visible assistant output.
 import { describe, expect, it } from "vitest";
+import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import {
   sanitizeAssistantFinalAnswerText,
   sanitizeAssistantVisibleText,
@@ -10,6 +11,54 @@ import {
   stripToolCallXmlTags,
 } from "./assistant-visible-text.js";
 import { stripModelSpecialTokens } from "./model-special-tokens.js";
+
+// Built by concatenation so this source carries no literal invoke markup that a
+// sanitizer could mistake for a leaked call while the file is processed elsewhere.
+const LT = "<";
+function indentedQualifiedInvokeSample(): string {
+  const open = `${LT}antml:invoke name="get_weather">`;
+  const paramOpen = `${LT}antml:parameter name="city">`;
+  const paramClose = `${LT}/antml:parameter>`;
+  const close = `${LT}/antml:invoke>`;
+  return [
+    "Here is the call shape:",
+    "",
+    `    ${open}`,
+    `    ${paramOpen}Paris${paramClose}`,
+    `    ${close}`,
+    "",
+    "That is the format.",
+  ].join("\n");
+}
+
+const qualifiedInvokeTags = (ns: string) => ({
+  open: `${LT}${ns}invoke name="get_weather">`,
+  paramOpen: `${LT}${ns}parameter name="city">`,
+  paramClose: `${LT}/${ns}parameter>`,
+  close: `${LT}/${ns}invoke>`,
+});
+
+function qualifiedInvokeBlock(ns: string): string {
+  const tags = qualifiedInvokeTags(ns);
+  return [tags.open, `${tags.paramOpen}Paris${tags.paramClose}`, tags.close].join("\n");
+}
+
+function indentLines(value: string, pad: string): string {
+  return value
+    .split("\n")
+    .map((line) => pad + line)
+    .join("\n");
+}
+
+function expectToolScrubbersPreserve(raw: string): void {
+  expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
+  expect(stripToolCallXmlTags(raw, { stripFunctionCallsXmlPayloads: true })).toBe(raw);
+}
+
+function expectToolScrubbersScrub(raw: string, expectedPlain: string, expectedXml: string): void {
+  expect(stripPlainTextToolCallBlocks(raw)).toBe(expectedPlain);
+  expect(stripToolCallXmlTags(raw, { stripFunctionCallsXmlPayloads: true })).toBe(expectedXml);
+}
 
 describe("stripAssistantInternalScaffolding", () => {
   function expectVisibleText(input: string, expected: string) {
@@ -822,9 +871,61 @@ describe("stripToolCallXmlTags", () => {
     expect(stripToolCallXmlTags(input)).toBe("prefix  suffix");
   });
 
+  it("strips mm:invoke/parameter tool call XML from visible content", () => {
+    const input =
+      'before <mm:invoke name="exec"><mm:parameter name="command">ls</mm:parameter></mm:invoke> after';
+    expect(stripToolCallXmlTags(input)).toBe("before  after");
+  });
+
   it("does not strip non-namespaced invoke tags (unrelated XML)", () => {
     const input = 'keep <invoke name="something">content</invoke> keep';
     expect(stripToolCallXmlTags(input)).toBe(input);
+  });
+
+  it("preserves qualified invoke examples in indented code under a nested list", () => {
+    const input = [
+      "- outer",
+      "  - middle",
+      "    - inner",
+      "",
+      indentLines(qualifiedInvokeBlock("antml:"), "          "),
+    ].join("\n");
+    expectToolScrubbersPreserve(input);
+  });
+
+  it("preserves function_calls invoke examples in indented code under a blockquote list", () => {
+    const input = [
+      "> - quoted item",
+      ">",
+      ...indentLines(
+        `${LT}function_calls>\n${qualifiedInvokeBlock("mm:")}\n${LT}/function_calls>`,
+        ">       ",
+      ).split("\n"),
+    ].join("\n");
+    expectToolScrubbersPreserve(input);
+  });
+
+  it("preserves qualified invoke examples in single-level list indented code", () => {
+    const input = ["- item", "", indentLines(qualifiedInvokeBlock("antml:"), "      ")].join("\n");
+    expectToolScrubbersPreserve(input);
+  });
+
+  it("preserves blockquote-prefixed indented code examples", () => {
+    // The plain-text scrubber requires `<` at line start: skipLineIndentation in
+    // grammar.ts skips only spaces/tabs, not `>`. If a future scrubber starts
+    // consuming `>`, re-check blockquote code detection before changing this.
+    const input = indentLines(qualifiedInvokeBlock("antml:"), ">     ");
+    expectToolScrubbersPreserve(input);
+  });
+
+  it("scrubs qualified invoke continuations outside code", () => {
+    const paragraph = `Some prose paragraph.\n${indentLines(qualifiedInvokeBlock("antml:"), "    ")}`;
+    const tightList = ["- item", indentLines(qualifiedInvokeBlock("antml:"), "  ")].join("\n");
+    const looseList = ["- item", "", indentLines(qualifiedInvokeBlock("mm:"), "  ")].join("\n");
+
+    expectToolScrubbersScrub(paragraph, "Some prose paragraph.\n", "Some prose paragraph.\n    ");
+    expectToolScrubbersScrub(tightList, "- item\n", "- item\n  ");
+    expectToolScrubbersScrub(looseList, "- item\n\n", "- item\n\n  ");
   });
 });
 
@@ -902,6 +1003,28 @@ describe("sanitizeAssistantVisibleText", () => {
     const input =
       'prefix <function_calls><invoke name="find">secret</invoke></function_calls> suffix';
 
+    expect(sanitizeAssistantVisibleText(input)).toBe(input);
+  });
+
+  it("preserves a bare standalone invoke example on the delivery path (#97750)", () => {
+    // A bare `<invoke>` (no antml:/mm: namespace, no <function_calls> wrapper) is
+    // legitimate content, not a leaked call, so the delivery scrub leaves it intact.
+    const input = [
+      "Here is the call shape:",
+      '<invoke name="get_weather">',
+      '<parameter name="city">Paris</parameter>',
+      "</invoke>",
+      "That is the format.",
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleText(input)).toBe(input);
+  });
+
+  it("preserves a qualified indented invoke example on the delivery path (#97750)", () => {
+    // A namespace-qualified invoke inside a 4-space CommonMark indented code block
+    // is a documentation example; the scrub must leave it verbatim, closing the
+    // data-loss gap where indented examples were flattened as prose.
+    const input = indentedQualifiedInvokeSample();
     expect(sanitizeAssistantVisibleText(input)).toBe(input);
   });
 
@@ -1008,6 +1131,27 @@ describe("sanitizeAssistantVisibleTextWithProfile", () => {
         "history",
       ),
     ).toBe(" Visible answer");
+  });
+
+  it("uses the history profile to preserve a bare standalone invoke example (#97750)", () => {
+    // Persisted transcripts must keep bare `<invoke>` examples verbatim; the history
+    // profile does no scrubbing that would delete legitimate documentation content.
+    const input = [
+      "Here is the call shape:",
+      '<invoke name="get_weather">',
+      '<parameter name="city">Paris</parameter>',
+      "</invoke>",
+      "That is the format.",
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "history")).toBe(input);
+  });
+
+  it("preserves a qualified indented invoke example on the history path (#97750)", () => {
+    // Persisted transcripts must keep an indented qualified invoke example intact;
+    // the history profile does no scrubbing that would delete the documentation.
+    const input = indentedQualifiedInvokeSample();
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "history")).toBe(input);
   });
 
   it("uses the internal-scaffolding profile to preserve downgraded tool text behavior", () => {
