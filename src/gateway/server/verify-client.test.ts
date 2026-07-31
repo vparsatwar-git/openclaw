@@ -1,9 +1,20 @@
 /**
  * Pre-handshake WebSocket origin gate tests.
  */
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.js";
+import { testState } from "../test-helpers.runtime-state.js";
+import {
+  connectOk,
+  createGatewaySuiteHarness,
+  installGatewayTestHooks,
+} from "../test-helpers.server.js";
 import { createGatewayVerifyClient } from "./verify-client.js";
+
+installGatewayTestHooks({ scope: "suite" });
+
+const ALLOWED_BROWSER_ORIGIN = "https://app.example.com";
 
 function makeReq(opts: { origin?: string; host?: string; remoteAddress?: string } = {}) {
   return {
@@ -29,6 +40,41 @@ function verify(
 ) {
   return new Promise<boolean>((resolve) => {
     vc({ origin, req }, (ok) => resolve(ok));
+  });
+}
+
+// Raw HTTP upgrade through the real WebSocketServer seam. A rejected
+// `verifyClient` writes an HTTP 403 (no 101) and never opens a socket, so
+// `upgraded` stays false and no post-handshake close can occur.
+async function requestUpgrade(
+  port: number,
+  origin?: string,
+): Promise<{ status: number; upgraded: boolean }> {
+  return await new Promise<{ status: number; upgraded: boolean }>((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port,
+      path: "/",
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Key": "dGVzdC1rZXktMDEyMzQ1Ng==",
+        "Sec-WebSocket-Version": "13",
+        ...(origin ? { origin } : {}),
+      },
+    });
+    let upgraded = false;
+    req.once("upgrade", (_res, socket) => {
+      upgraded = true;
+      socket.destroy();
+      resolve({ status: 101, upgraded });
+    });
+    req.once("response", (res) => {
+      res.resume();
+      resolve({ status: res.statusCode ?? 0, upgraded });
+    });
+    req.once("error", reject);
+    req.end();
   });
 }
 
@@ -97,5 +143,34 @@ describe("createGatewayVerifyClient", () => {
     } as unknown as import("node:http").IncomingMessage;
     const ok = await verify(vc, req, "http://127.0.0.1:18789");
     expect(ok).toBe(true);
+  });
+});
+
+describe("createGatewayVerifyClient upgrade seam", () => {
+  it("rejects a disallowed browser Origin before HTTP 101 (403, no socket opened, no post-handshake close)", async () => {
+    testState.gatewayControlUi = { allowedOrigins: [ALLOWED_BROWSER_ORIGIN] };
+    const harness = await createGatewaySuiteHarness();
+    try {
+      const res = await requestUpgrade(harness.port, "https://evil.example.com");
+      expect(res.status).toBe(403);
+      expect(res.upgraded).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it("passes a no-Origin CLI client through the upgrade and authenticates post-handshake", async () => {
+    testState.gatewayControlUi = { allowedOrigins: [ALLOWED_BROWSER_ORIGIN] };
+    const harness = await createGatewaySuiteHarness();
+    try {
+      const ws = await harness.openWs();
+      try {
+        await connectOk(ws);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      await harness.close();
+    }
   });
 });
