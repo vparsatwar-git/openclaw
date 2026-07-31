@@ -35,6 +35,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     deliveryChannel,
     deliverySuppressionReason,
     discardPendingFailedProgressDeliveries,
+    deliberateSilentTerminalReply,
     dispatcher,
     emptyFinalAllowedAsSilent,
     explicitCommandTurnCtx,
@@ -288,8 +289,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     let cleanDeliveryConfirmed = getObservedReplyDelivery();
     if (!cleanDeliveryConfirmed) {
       const settleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
-      cleanDeliveryConfirmed =
-        settleResult === "settled" && turnLedger.hasCleanTerminalDelivery();
+      cleanDeliveryConfirmed = settleResult === "settled" && turnLedger.hasCleanTerminalDelivery();
     }
     if (cleanDeliveryConfirmed) {
       discardPendingFailedProgressDeliveries();
@@ -308,6 +308,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !sendPolicyDenied &&
     sourceReplyDeliveryMode !== "message_tool_only" &&
     !emptyFinalAllowedAsSilent &&
+    !deliberateSilentTerminalReply &&
     !getObservedReplyDelivery() &&
     !hasVisibleToolErrorProgress() &&
     !replyAcceptedByActiveRun &&
@@ -324,8 +325,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   }
   let counts = dispatcher.getQueuedCounts();
   let noVisibleReplyFallbackDelivered = false;
-  // Visible agent turns must never end silently: empty model completions get a
-  // core fallback final. emptyFinalAllowedAsSilent is the only sanctioned silence.
+  // The agent-result classifier owns terminal silence; carry that fact here
+  // because reply payloads are filtered projections and cannot safely rederive it.
   // An aborted or timed-out settle leaves delivery state unknown; admission
   // then keeps its legacy trust and the turn ends without a fallback.
   if (queuedSettleResult === "settled" && noVisibleReplyFallbackAllowed()) {
@@ -408,7 +409,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       !noVisibleReplyFallbackDelivered &&
       !getObservedReplyDelivery() &&
       !replyAcceptedByActiveRun &&
-      !emptyFinalAllowedAsSilent
+      !emptyFinalAllowedAsSilent &&
+      !deliberateSilentTerminalReply
         ? { noVisibleReplyFallbackEligible: true }
         : {}),
       ...(noVisibleReplyFallbackDelivered ? { noVisibleReplyFallbackDelivered: true } : {}),
