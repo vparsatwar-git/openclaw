@@ -42,7 +42,11 @@ import {
 } from "./get-reply-directive-aliases.js";
 import { applyInlineDirectiveOverrides } from "./get-reply-directives-apply.js";
 import { clearExecInlineDirectives, clearInlineDirectives } from "./get-reply-directives-utils.js";
-import { type ReplyExecOverrides, resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
+import {
+  type ReplyExecOverrides,
+  resolveConfigExecDefaults,
+  resolveReplyExecOverrides,
+} from "./get-reply-exec-overrides.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { CURRENT_MESSAGE_MARKER, stripMentions, stripStructuralPrefixes } from "./mentions.js";
@@ -687,7 +691,12 @@ export async function resolveReplyDirectives(params: {
   const execOverrides = resolveReplyExecOverrides({
     directives,
     sessionEntry: targetSessionEntry,
-    agentExecDefaults: agentEntry?.tools?.exec,
+    // New dashboard/WebChat sessions have no session exec fields; inherit global+agent
+    // tools.exec (including nodeCwd) so runtime policy matches persistent config (#112376).
+    agentExecDefaults: resolveConfigExecDefaults({
+      globalExec: cfg.tools?.exec,
+      agentExec: agentEntry?.tools?.exec,
+    }),
   });
 
   return {
