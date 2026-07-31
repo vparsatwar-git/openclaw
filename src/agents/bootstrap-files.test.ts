@@ -4,11 +4,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { upsertSessionEntry } from "../config/sessions/session-accessor.js";
 import {
   clearInternalHooks,
   registerInternalHook,
   type AgentBootstrapHookContext,
 } from "../hooks/internal-hooks.js";
+import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -24,6 +26,7 @@ import {
   resolveBootstrapFilesForRun,
   resolveContextInjectionMode,
 } from "./bootstrap-files.js";
+import { SessionManager } from "./sessions/index.js";
 import { resetLegacyWorkspaceStateCheckForTest } from "./workspace-legacy-state.test-support.js";
 import { mergeWorkspaceSetupState } from "./workspace-state-store.js";
 import type { WorkspaceBootstrapFile } from "./workspace.js";
@@ -477,199 +480,67 @@ describe("resolveBootstrapContextForRun", () => {
 
 describe("hasCompletedBootstrapTurn", () => {
   let tmpDir: string;
+  let scope: {
+    agentId: string;
+    sessionId: string;
+    sessionKey: string;
+    storePath: string;
+  };
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(await fs.realpath("/tmp"), "openclaw-bootstrap-turn-"));
+    scope = {
+      agentId: "main",
+      sessionId: "bootstrap-turn",
+      sessionKey: "agent:main:bootstrap-turn",
+      storePath: path.join(tmpDir, "sessions.json"),
+    };
+    await upsertSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    closeOpenClawAgentDatabasesForTest();
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("returns false when session file does not exist", async () => {
-    expect(await hasCompletedBootstrapTurn(path.join(tmpDir, "missing.jsonl"))).toBe(false);
+  it("returns false when the session transcript does not exist", async () => {
+    expect(await hasCompletedBootstrapTurn(scope)).toBe(false);
   });
 
-  it("returns false for SQLite transcript markers", async () => {
-    expect(
-      await hasCompletedBootstrapTurn("sqlite:main:session-1:/tmp/openclaw/sessions.json"),
-    ).toBe(false);
+  it("returns false when no completion marker exists", async () => {
+    const manager = SessionManager.open(scope, tmpDir);
+    manager.appendMessage({ role: "user", content: "finished", timestamp: 1 });
+
+    expect(await hasCompletedBootstrapTurn(scope)).toBe(false);
   });
 
-  it("returns false for empty session files", async () => {
-    const sessionFile = path.join(tmpDir, "empty.jsonl");
-    await fs.writeFile(sessionFile, "", "utf8");
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(false);
+  it("returns true when the active SQLite transcript has a completion marker", async () => {
+    const manager = SessionManager.open(scope, tmpDir);
+    manager.appendCustomEntry(FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, { timestamp: 1 });
+
+    expect(await hasCompletedBootstrapTurn(scope)).toBe(true);
   });
 
-  it("returns false for header-only session files", async () => {
-    const sessionFile = path.join(tmpDir, "header-only.jsonl");
-    await fs.writeFile(sessionFile, `${JSON.stringify({ type: "session", id: "s1" })}\n`, "utf8");
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(false);
-  });
-
-  it("returns false when no assistant turn has been flushed yet", async () => {
-    const sessionFile = path.join(tmpDir, "user-only.jsonl");
-    await fs.writeFile(
-      sessionFile,
-      [
-        JSON.stringify({ type: "session", id: "s1" }),
-        JSON.stringify({ type: "message", message: { role: "user", content: "hello" } }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(false);
-  });
-
-  it("returns false for assistant turns without a recorded full bootstrap marker", async () => {
-    const sessionFile = path.join(tmpDir, "assistant-no-marker.jsonl");
-    await fs.writeFile(
-      sessionFile,
-      [
-        JSON.stringify({ type: "session", id: "s1" }),
-        JSON.stringify({ type: "message", message: { role: "user", content: "hello" } }),
-        JSON.stringify({ type: "message", message: { role: "assistant", content: "hi" } }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(false);
-  });
-
-  it("returns true when a full bootstrap completion marker exists", async () => {
-    const sessionFile = path.join(tmpDir, "full-bootstrap.jsonl");
-    await fs.writeFile(
-      sessionFile,
-      [
-        JSON.stringify({ type: "message", message: { role: "assistant", content: "hi" } }),
-        JSON.stringify({
-          type: "custom",
-          customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-          data: { timestamp: 1 },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(true);
-  });
-
-  it("returns false when compaction happened after the last assistant turn", async () => {
-    const sessionFile = path.join(tmpDir, "post-compaction.jsonl");
-    await fs.writeFile(
-      sessionFile,
-      [
-        JSON.stringify({
-          type: "custom",
-          customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-          data: { timestamp: 1 },
-        }),
-        JSON.stringify({ type: "compaction", summary: "trimmed" }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(false);
-  });
-
-  it("returns true when a later full bootstrap marker happens after compaction", async () => {
-    const sessionFile = path.join(tmpDir, "assistant-after-compaction.jsonl");
-    await fs.writeFile(
-      sessionFile,
-      [
-        JSON.stringify({
-          type: "custom",
-          customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-          data: { timestamp: 1 },
-        }),
-        JSON.stringify({ type: "compaction", summary: "trimmed" }),
-        JSON.stringify({ type: "message", message: { role: "user", content: "new ask" } }),
-        JSON.stringify({ type: "message", message: { role: "assistant", content: "new reply" } }),
-        JSON.stringify({
-          type: "custom",
-          customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-          data: { timestamp: 2 },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(true);
-  });
-
-  it("ignores malformed JSON lines", async () => {
-    const sessionFile = path.join(tmpDir, "malformed.jsonl");
-    await fs.writeFile(
-      sessionFile,
-      [
-        "{broken",
-        JSON.stringify({
-          type: "custom",
-          customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-          data: { timestamp: 1 },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(true);
-  });
-
-  it("finds a recent full bootstrap marker even when the scan starts mid-file", async () => {
-    const sessionFile = path.join(tmpDir, "large-prefix.jsonl");
-    const hugePrefix = "x".repeat(300 * 1024);
-    await fs.writeFile(
-      sessionFile,
-      [
-        JSON.stringify({ type: "message", message: { role: "user", content: hugePrefix } }),
-        JSON.stringify({
-          type: "custom",
-          customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-          data: { timestamp: 1 },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(true);
-  });
-
-  it("finds a recent full bootstrap marker when the tail read returns short", async () => {
-    const sessionFile = path.join(tmpDir, "short-read-tail.jsonl");
-    const lines = [
-      JSON.stringify({ type: "message", message: { role: "user", content: "hello" } }),
-      JSON.stringify({ type: "message", message: { role: "assistant", content: "hi" } }),
-      JSON.stringify({
-        type: "custom",
-        customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE,
-        data: { timestamp: 1 },
-      }),
-    ];
-    await fs.writeFile(sessionFile, `${lines.join("\n")}\n`, "utf8");
-
-    const realOpen = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await realOpen(...args);
-      const realRead = handle.read.bind(handle);
-      return new Proxy(handle, {
-        get(target, prop, receiver) {
-          if (prop === "read") {
-            return (buffer: Buffer, offset: number, length: number, position: number) =>
-              realRead(buffer, offset, Math.min(length, 16), position);
-          }
-          return Reflect.get(target, prop, receiver);
-        },
-      });
+  it("returns false when compaction follows the latest completion marker", async () => {
+    const manager = SessionManager.open(scope, tmpDir);
+    const markerId = manager.appendCustomEntry(FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, {
+      timestamp: 1,
     });
+    manager.appendCompaction("trimmed", markerId, 10);
 
-    expect(await hasCompletedBootstrapTurn(sessionFile)).toBe(true);
+    expect(await hasCompletedBootstrapTurn(scope)).toBe(false);
   });
 
-  it("returns false for symbolic links", async () => {
-    const realFile = path.join(tmpDir, "real.jsonl");
-    const linkFile = path.join(tmpDir, "link.jsonl");
-    await fs.writeFile(
-      realFile,
-      `${JSON.stringify({ type: "custom", customType: FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, data: { timestamp: 1 } })}\n`,
-      "utf8",
-    );
-    await fs.symlink(realFile, linkFile);
-    expect(await hasCompletedBootstrapTurn(linkFile)).toBe(false);
+  it("returns true when a later completion marker follows compaction", async () => {
+    const manager = SessionManager.open(scope, tmpDir);
+    const markerId = manager.appendCustomEntry(FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, {
+      timestamp: 1,
+    });
+    manager.appendCompaction("trimmed", markerId, 10);
+    manager.appendCustomEntry(FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE, { timestamp: 2 });
+
+    expect(await hasCompletedBootstrapTurn(scope)).toBe(true);
   });
 });
 

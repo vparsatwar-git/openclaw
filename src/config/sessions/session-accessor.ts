@@ -230,6 +230,7 @@ export {
   SessionTranscriptProjectionUnavailableError,
   waitForSessionTranscriptProjection,
 } from "./session-accessor.sqlite-active-events.js";
+export { readSessionTranscriptBoundedActiveEventTail } from "./session-accessor.sqlite-bounded-active-tail.js";
 export type {
   SessionTranscriptBoundedMessageTailPage,
   SessionTranscriptMessageAnchorPage,
