@@ -24,6 +24,7 @@ import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint
 import { resolveGatewayRestartLogPath } from "../../daemon/restart-logs.js";
 import {
   resumeScheduledTaskAutoStartAfterUpdate,
+  SchtasksAccessDeniedError,
   suspendScheduledTaskAutoStartForUpdate,
 } from "../../daemon/schtasks.js";
 import { summarizeGatewayServiceLayout } from "../../daemon/service-layout.js";
@@ -429,24 +430,6 @@ async function abortWindowsTaskUpdateIfInterrupted(
   throw new UpdateCommandAbort();
 }
 
-// Windows schtasks /Change /DISABLE surfaces access-denied failures with
-// locale-localized text. The patterns below cover the localizations observed
-// in issue reports and existing tests so we can degrade to a warn+continue path
-// instead of blocking the update with a hard exit. Add new locales here when a
-// real report surfaces them; do not speculatively expand the list.
-const WINDOWS_ACCESS_DENIED_PATTERNS: readonly RegExp[] = [
-  /access(?:\s+is)?\s+denied/iu,
-  /拒绝访问/u,
-  /zugriff\s+verweigert/iu,
-];
-
-function isWindowsAccessDeniedError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  return WINDOWS_ACCESS_DENIED_PATTERNS.some((pattern) => pattern.test(err.message));
-}
-
 async function maybeSuspendWindowsTaskAutoStartForPackageUpdate(params: {
   updateInstallKind: "git" | "package";
   serviceEnv: NodeJS.ProcessEnv | undefined;
@@ -470,7 +453,7 @@ async function maybeSuspendWindowsTaskAutoStartForPackageUpdate(params: {
     // Let the package update proceed; warn the user that the gateway may need a
     // manual restart from an elevated shell after the update. Other schtasks
     // failures stay fatal so real environmental problems are not masked.
-    if (isWindowsAccessDeniedError(err)) {
+    if (err instanceof SchtasksAccessDeniedError) {
       const restartCommand = replaceCliName(formatCliCommand("openclaw gateway restart"), CLI_NAME);
       defaultRuntime.log(
         theme.warn(

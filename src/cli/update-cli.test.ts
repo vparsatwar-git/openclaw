@@ -12,6 +12,15 @@ import { TEST_BUNDLED_RUNTIME_SIDECAR_PATHS } from "../../test/helpers/bundled-r
 import type { OpenClawConfig, ConfigFileSnapshot } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../daemon/constants.js";
+
+/** Matches the production class so tests can throw and catch typed access-denied errors. */
+class SchtasksAccessDeniedError extends Error {
+  readonly code = "ACCESS_DENIED" as const;
+  constructor(detail: string) {
+    super(`schtasks disable failed: ${detail}`);
+    this.name = "SchtasksAccessDeniedError";
+  }
+}
 import type { ClawHubRiskAcknowledgementRequest } from "../infra/clawhub-install-trust.js";
 import { isBetaTag } from "../infra/update-channels.js";
 import {
@@ -354,6 +363,9 @@ vi.mock("../daemon/schtasks.js", () => ({
     suspendScheduledTaskAutoStartForUpdate(...args),
   resumeScheduledTaskAutoStartAfterUpdate: (...args: unknown[]) =>
     resumeScheduledTaskAutoStartAfterUpdate(...args),
+  // Re-exported so tests can throw and catch the typed error for access-denied
+  // simulation without relying on locale-pattern matching from the caller side.
+  SchtasksAccessDeniedError,
 }));
 
 vi.mock("../infra/ports.js", () => ({
@@ -410,6 +422,13 @@ vi.mock("./completion-runtime.js", async (importOriginal) => {
 vi.mock("./daemon-cli.js", () => ({
   runDaemonInstall: mockedRunDaemonInstall,
   runDaemonRestart: vi.fn(),
+}));
+
+const mockedRunGlobalPackageUpdateSteps = vi.fn();
+
+vi.mock("../../infra/package-update-steps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/package-update-steps.js")>()),
+  runGlobalPackageUpdateSteps: mockedRunGlobalPackageUpdateSteps,
 }));
 
 // Mock the runtime
@@ -4336,7 +4355,7 @@ describe("update-cli", () => {
       });
       serviceReadRuntime.mockResolvedValue({ status: "stopped", state: "stopped" });
       suspendScheduledTaskAutoStartForUpdate.mockRejectedValueOnce(
-        new Error(`schtasks disable failed: ${detail}`),
+        new SchtasksAccessDeniedError(detail),
       );
 
       await updateCommand({ yes: true, restart: false });
@@ -4390,6 +4409,53 @@ describe("update-cli", () => {
     expect(errorLog).toBeDefined();
     expect(errorLog).toContain("schtasks timed out after 15000ms");
   });
+
+  it.each([
+    { label: "en", detail: "ERROR: Access is denied." },
+    { label: "zh", detail: "错误: 拒绝访问。" },
+    { label: "de", detail: "Zugriff verweigert" },
+  ])(
+    "continues a restart-enabled package update with running gateway when Windows Scheduled Task disable reports access denied ($label)",
+    async ({ detail }) => {
+      const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const tempDir = createCaseDir("openclaw-update-restart-running-access-denied");
+      serviceReadCommand.mockResolvedValue({
+        programArguments: ["openclaw", "gateway", "run"],
+        environment: {
+          OPENCLAW_SERVICE_MARKER: "openclaw",
+          OPENCLAW_SERVICE_KIND: "gateway",
+        },
+      });
+      serviceLoaded.mockResolvedValue(true);
+      serviceReadRuntime.mockResolvedValue({ status: "running", pid: 4242, state: "running" });
+      mockPackageInstallStatus(tempDir);
+      suspendScheduledTaskAutoStartForUpdate.mockRejectedValueOnce(
+        new SchtasksAccessDeniedError(detail),
+      );
+      mockedRunGlobalPackageUpdateSteps.mockResolvedValue({
+        failedStep: null,
+        steps: [],
+        verifiedPackageRoot: tempDir,
+        afterVersion: "9999.0.0",
+      });
+
+      await updateCommand({ yes: true });
+      platformSpy.mockRestore();
+
+      expect(defaultRuntime.exit).not.toHaveBeenCalledWith(1);
+      expect(serviceStop).toHaveBeenCalledTimes(1);
+      expect(resumeScheduledTaskAutoStartAfterUpdate).not.toHaveBeenCalled();
+      const warnLog = vi
+        .mocked(defaultRuntime.log)
+        .mock.calls.map((call) => String(call[0]))
+        .find((line) =>
+          line.includes("Could not disable the Windows Scheduled Task before update"),
+        );
+      expect(warnLog).toBeDefined();
+      expect(warnLog).toContain(detail);
+      expect(warnLog).toContain("openclaw gateway restart");
+    },
+  );
 
   it("stops a running managed gateway when git checkout rebuild starts", async () => {
     const serviceEntrypoint = path.join(process.cwd(), "dist", "index.js");
