@@ -245,10 +245,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                       onToolResultFromReplyOptions &&
                       payload.isError === true &&
                       shouldBufferFailedProgress({ force: isForcedToolProgress }) &&
-                      shouldForwardToolResultProgressCallbackBase(
-                        payload,
-                        isFastModeAutoProgress,
-                      )
+                      shouldForwardToolResultProgressCallbackBase(payload, isFastModeAutoProgress)
                     ) {
                       enqueuePendingFailedProgressDelivery(async () => {
                         await onToolResultFromReplyOptions(payload);
@@ -345,7 +342,11 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                             return;
                           }
                           if (shouldRouteToOriginating) {
-                            const result = await sendPayloadAsync(deliveryPayload, undefined, false);
+                            const result = await sendPayloadAsync(
+                              deliveryPayload,
+                              undefined,
+                              false,
+                            );
                             if (result?.delivered) {
                               markVisibleToolErrorProgress();
                             }
