@@ -364,6 +364,7 @@ export async function recoverEmbeddedRunOverflow(input: {
           maxCharsOverride: resolveLiveToolResultMaxChars({
             contextWindowTokens: input.contextTokenBudget,
           }),
+          aggregateMaxCharsOverride: preflightRecovery.toolResultAggregateBudgetChars,
           protectTrailingToolResults: true,
           projectionState: input.toolResultPromptProjectionState,
         });
@@ -401,6 +402,7 @@ export async function recoverEmbeddedRunOverflow(input: {
           messages: input.attempt.messagesSnapshot,
           contextWindowTokens: input.contextTokenBudget,
           maxCharsOverride: toolResultMaxChars,
+          aggregateMaxCharsOverride: preflightRecovery?.toolResultAggregateBudgetChars,
         })
       : false;
     if (hasOversized) {
@@ -421,6 +423,7 @@ export async function recoverEmbeddedRunOverflow(input: {
         },
         contextWindowTokens: input.contextTokenBudget,
         maxCharsOverride: toolResultMaxChars,
+        aggregateMaxCharsOverride: preflightRecovery?.toolResultAggregateBudgetChars,
         protectTrailingToolResults: preflightRecovery?.route === "compact_then_truncate",
         projectionState: input.toolResultPromptProjectionState,
       });

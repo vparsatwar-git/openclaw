@@ -9,6 +9,7 @@ import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/index.js";
+import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool.js";
 import { readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import {
@@ -43,6 +44,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   sessionAgentId: string;
   sessionManager: ReturnType<typeof guardSessionManager>;
   settingsManager: AgentSession["settingsManager"];
+  toolResultPromptProjectionState: ToolResultPromptProjectionState;
   sandbox?: SandboxContext | null;
 }): {
   getAfterTurnCheckpoint: () => number | null;
@@ -74,6 +76,7 @@ export function installEmbeddedAttemptContextGuards(input: {
             toolResultMaxChars,
             getSystemPrompt: input.getSystemPrompt,
             getPrePromptMessageCount: input.getPrePromptMessageCount,
+            projectionState: input.toolResultPromptProjectionState,
             onMidTurnPrecheck: (request: MidTurnPrecheckRequest) => {
               pendingMidTurnPrecheckRequest = request;
             },

@@ -3315,6 +3315,7 @@ describe("runEmbeddedAttempt context engine mid-turn precheck integration", () =
         promptBudgetBeforeReserve: 7000,
         overflowTokens: 2000,
         toolResultReducibleChars: 0,
+        toolResultAggregateBudgetChars: 10_000,
         effectiveReserveTokens: 1000,
       });
       return () => {};
