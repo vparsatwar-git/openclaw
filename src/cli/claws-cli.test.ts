@@ -1107,11 +1107,21 @@ describe("claws cli", () => {
   });
 
   it("exports one installed agent to a new package directory", async () => {
-    await runCli(["claws", "export", "demo-agent", "--out", "/tmp/exported", "--json"]);
+    await runCli([
+      "claws",
+      "export",
+      "demo-agent",
+      "--out",
+      "/tmp/exported",
+      "--bootstrap",
+      "/tmp/reviewed-bootstrap.md",
+      "--json",
+    ]);
 
     expect(mocks.exportClawAgent).toHaveBeenCalledWith("demo-agent", "/tmp/exported", {
       config: {},
       sourceMcpServers: {},
+      bootstrapPath: "/tmp/reviewed-bootstrap.md",
     });
     expect(JSON.parse(mocks.logs[0] ?? "{}")).toMatchObject({
       schemaVersion: "openclaw.clawExportResult.v1",
