@@ -29,38 +29,21 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   const {
     cfg,
     ctx,
-    deliveryChannel,
-    deliverySuppressionReason,
     dispatcher,
-    getDispatchAbortOperation,
-    getDispatchReplyOperation,
-    hasAskUserPayload,
     isDispatchOperationAborted,
     markInboundDedupeReplayUnsafe,
     markProgress,
     noteCommentaryProgress,
     params,
-    recordAgentDispatchStarted,
-    replyRoute,
-    routeReplyChannel,
     sendPayloadAsync,
     sendPolicyDenied,
-    sessionAgentId,
     sessionKey,
-    sessionStoreEntry,
-    sessionTtsAuto,
-    shouldDeliverVerboseProgressDespiteSourceSuppression,
-    shouldEmitFullVerboseProgress,
     shouldEmitVerboseProgress,
     shouldRouteToOriginating,
-    shouldSendToolStartStatuses,
     shouldSendToolSummaries,
     shouldSendVerboseProgressMessages,
-    sourceReplyDeliveryMode,
-    sourceReplyPolicy,
     suppressAutomaticSourceDelivery,
     suppressDelivery,
-    traceReplyPhase,
     turnLedger,
   } = state;
   // When automatic source delivery is suppressed, still let the agent process
@@ -68,7 +51,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   // outbound source delivery.
   if (suppressDelivery) {
     logVerbose(
-      `Delivery suppressed by ${deliverySuppressionReason} for session ${sessionStoreEntry.sessionKey ?? sessionKey ?? "unknown"} — agent will still process the message`,
+      `Delivery suppressed by ${state.deliverySuppressionReason} for session ${state.sessionStoreEntry.sessionKey ?? sessionKey ?? "unknown"} — agent will still process the message`,
     );
   }
 
@@ -102,7 +85,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     const normalizedLabel = normalizeWorkingLabel(label);
     if (
       !shouldEmitVerboseProgress() ||
-      !shouldSendToolStartStatuses ||
+      !state.shouldSendToolStartStatuses ||
       !normalizedLabel ||
       toolStartStatusCount >= 2 ||
       toolStartStatusesSent.has(normalizedLabel)
@@ -179,15 +162,20 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   // Track accumulated block text for TTS generation after streaming completes.
   // When block streaming succeeds, there's no final reply, so we need to generate
   // TTS audio separately from the accumulated block content.
-  let accumulatedBlockText = "";
-  let accumulatedBlockTtsText = "";
-  let blockCount = 0;
+  const progressState = {
+    accumulatedBlockText: "",
+    accumulatedBlockTtsText: "",
+    blockCount: 0,
+    hasPendingDirectBlockReplyDelivery: false,
+    pendingFailedProgressDeliveries: [] as Array<() => Promise<void>>,
+    progressCallbackStartTail: Promise.resolve(),
+  };
   const cleanBlockTtsDirectiveText = shouldCleanTtsDirectiveText({
     cfg,
-    ttsAuto: sessionTtsAuto,
-    agentId: sessionAgentId,
-    channelId: deliveryChannel,
-    accountId: replyRoute.accountId,
+    ttsAuto: state.sessionTtsAuto,
+    agentId: state.sessionAgentId,
+    channelId: state.deliveryChannel,
+    accountId: state.replyRoute.accountId,
   })
     ? createTtsDirectiveTextStreamCleaner()
     : undefined;
@@ -215,7 +203,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     if (execApproval && typeof execApproval === "object" && !Array.isArray(execApproval)) {
       return payload;
     }
-    if (hasAskUserPayload(payload)) {
+    if (state.hasAskUserPayload(payload)) {
       return payload;
     }
     if (isFastModeAutoProgressPayload(payload)) {
@@ -231,16 +219,16 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   };
   const typing = resolveRunTypingPolicy({
     requestedPolicy: params.replyOptions?.typingPolicy,
-    suppressTyping: sourceReplyPolicy.suppressTyping,
-    originatingChannel: routeReplyChannel,
+    suppressTyping: state.sourceReplyPolicy.suppressTyping,
+    originatingChannel: state.routeReplyChannel,
     systemEvent: shouldRouteToOriginating,
   });
   const shouldSuppressProgressDelivery = () =>
     sendPolicyDenied ||
-    (suppressDelivery && !shouldDeliverVerboseProgressDespiteSourceSuppression());
+    (suppressDelivery && !state.shouldDeliverVerboseProgressDespiteSourceSuppression());
   const hasVisibleRegularVerboseToolProgress = () =>
     shouldEmitVerboseProgress() &&
-    !shouldEmitFullVerboseProgress() &&
+    !state.shouldEmitFullVerboseProgress() &&
     shouldSendVerboseProgressMessages() &&
     ctx.InboundEventKind !== "room_event" &&
     !shouldSuppressProgressDelivery();
@@ -260,9 +248,9 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     payload.status === "error" ||
     (typeof payload.exitCode === "number" && payload.exitCode !== 0);
   const shouldForwardFailedProgress = (options?: { force?: boolean }) =>
-    options?.force === true || shouldEmitFullVerboseProgress();
+    options?.force === true || state.shouldEmitFullVerboseProgress();
   const shouldBufferFailedProgress = (options?: { force?: boolean }) =>
-    sourceReplyDeliveryMode !== "message_tool_only" &&
+    state.sourceReplyDeliveryMode !== "message_tool_only" &&
     !shouldForwardFailedProgress(options) &&
     hasVisibleRegularVerboseToolProgress();
   const shouldForwardFailedProgressStatus = (payload: {
@@ -270,15 +258,14 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     status?: string;
     exitCode?: number | null;
   }) => shouldForwardFailedProgress() || !hasFailedProgressStatus(payload);
-  const pendingFailedProgressDeliveries: Array<() => Promise<void>> = [];
   const enqueuePendingFailedProgressDelivery = (deliver: () => Promise<void>) => {
-    pendingFailedProgressDeliveries.push(deliver);
+    progressState.pendingFailedProgressDeliveries.push(deliver);
   };
   const discardPendingFailedProgressDeliveries = () => {
-    pendingFailedProgressDeliveries.length = 0;
+    progressState.pendingFailedProgressDeliveries.length = 0;
   };
   const flushPendingFailedProgressDeliveries = async () => {
-    const deliveries = pendingFailedProgressDeliveries.splice(0);
+    const deliveries = progressState.pendingFailedProgressDeliveries.splice(0);
     for (const deliver of deliveries) {
       if (isDispatchOperationAborted()) {
         return;
@@ -286,7 +273,8 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
       await deliver();
     }
   };
-  const hasPendingFailedProgressDeliveries = () => pendingFailedProgressDeliveries.length > 0;
+  const hasPendingFailedProgressDeliveries = () =>
+    progressState.pendingFailedProgressDeliveries.length > 0;
   const shouldSuppressToolErrorWarnings = () => {
     if (params.replyOptions?.suppressToolErrorWarnings !== undefined) {
       return params.replyOptions.suppressToolErrorWarnings;
@@ -338,15 +326,14 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     options?.requiresToolSummaryVisibility === true &&
     (params.replyOptions?.suppressDefaultToolProgressMessages === true ||
       options.allowWhenToolSummariesHidden === true);
-  let hasPendingDirectBlockReplyDelivery = false;
   const waitForPendingDirectBlockReplyDelivery = async (abortSignal?: AbortSignal) => {
-    if (!hasPendingDirectBlockReplyDelivery) {
+    if (!progressState.hasPendingDirectBlockReplyDelivery) {
       return;
     }
     // Direct block replies are queued asynchronously so lightweight replies do
     // not wait for dispatcher idle. Flush only before later tool/progress
     // callbacks and final completion where external ordering is visible.
-    hasPendingDirectBlockReplyDelivery = false;
+    progressState.hasPendingDirectBlockReplyDelivery = false;
     await waitForReplyDispatcherIdle(dispatcher, abortSignal);
   };
   const shouldForwardProgressCallback = (options?: {
@@ -370,11 +357,10 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   };
   const preserveProgressCallbackStartOrder =
     params.replyOptions?.preserveProgressCallbackStartOrder === true;
-  let progressCallbackStartTail = Promise.resolve();
   const reserveProgressCallbackStart = () => {
-    const previousStart = progressCallbackStartTail;
+    const previousStart = progressState.progressCallbackStartTail;
     let releaseStart: (() => void) | undefined;
-    progressCallbackStartTail = new Promise<void>((resolve) => {
+    progressState.progressCallbackStartTail = new Promise<void>((resolve) => {
       releaseStart = resolve;
     });
     return {
@@ -406,10 +392,12 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
         if (isDispatchOperationAborted()) {
           return undefined;
         }
-        getDispatchReplyOperation()?.recordActivity();
+        state.getDispatchReplyOperation()?.recordActivity();
         markProgress();
         if (options?.waitForDirectBlockReplyDelivery) {
-          await waitForPendingDirectBlockReplyDelivery(getDispatchAbortOperation()?.abortSignal);
+          await waitForPendingDirectBlockReplyDelivery(
+            state.getDispatchAbortOperation()?.abortSignal,
+          );
           if (isDispatchOperationAborted()) {
             return undefined;
           }
@@ -533,8 +521,11 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
 
   const replyResolver =
     params.replyResolver ??
-    (await traceReplyPhase("reply.load_reply_resolver", () => loadGetReplyFromConfigRuntime()))
-      .getReplyFromConfig;
+    (
+      await state.traceReplyPhase("reply.load_reply_resolver", () =>
+        loadGetReplyFromConfigRuntime(),
+      )
+    ).getReplyFromConfig;
   // Channel runtimes can outlive a config reload. Ordinary Gateway turns rebind to the
   // committed model owner; an explicit per-turn projection stays exact to its caller config.
   const publishedRuntimeReplyConfig = getRuntimeConfigSnapshot();
@@ -546,78 +537,44 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     : params.usePublishedModelRuntime || publishedRuntimeReplyConfig
       ? withPublishedRuntimeReplyConfig(runtimeReplyConfig)
       : withFullRuntimeReplyConfig(cfg);
-  recordAgentDispatchStarted();
-  const nextState = extendPreparedDispatchState(
-    state,
-    {
-      maybeSendWorkingStatus,
-      sendPlanUpdate,
-      summarizeApprovalLabel,
-      summarizePatchLabel,
-      cleanBlockTtsDirectiveText,
-      resolveToolDeliveryPayload,
-      typing,
-      shouldSuppressProgressDelivery,
-      markVisibleToolErrorProgress,
-      hasFailedProgressStatus,
-      shouldForwardFailedProgress,
-      shouldBufferFailedProgress,
-      enqueuePendingFailedProgressDelivery,
-      discardPendingFailedProgressDeliveries,
-      flushPendingFailedProgressDeliveries,
-      hasPendingFailedProgressDeliveries,
-      hasVisibleToolErrorProgress: () => observedVisibleToolErrorProgress,
-      shouldSuppressToolErrorWarnings,
-      suppressToolErrorWarnings,
-      onToolResultFromReplyOptions,
-      onPlanUpdateFromReplyOptions,
-      onApprovalEventFromReplyOptions,
-      onPatchSummaryFromReplyOptions,
-      shouldForwardToolResultProgressCallbackBase,
-      shouldForwardToolResultProgressCallback,
-      waitForPendingDirectBlockReplyDelivery,
-      shouldForwardProgressCallback,
-      preserveProgressCallbackStartOrder,
-      wrapProgressCallback,
-      deliverStandaloneCommentaryProgress,
-      canForwardSuppressedSourceItemEvents,
-      onItemEvent,
-      replyResolver,
-      replyConfig,
-    },
-    {
-      accumulatedBlockText: {
-        get: () => accumulatedBlockText,
-        set: (value: string) => {
-          accumulatedBlockText = value;
-        },
-      },
-      accumulatedBlockTtsText: {
-        get: () => accumulatedBlockTtsText,
-        set: (value: string) => {
-          accumulatedBlockTtsText = value;
-        },
-      },
-      blockCount: {
-        get: () => blockCount,
-        set: (value: number) => {
-          blockCount = value;
-        },
-      },
-      hasPendingDirectBlockReplyDelivery: {
-        get: () => hasPendingDirectBlockReplyDelivery,
-        set: (value: boolean) => {
-          hasPendingDirectBlockReplyDelivery = value;
-        },
-      },
-      progressCallbackStartTail: {
-        get: () => progressCallbackStartTail,
-        set: (value: typeof progressCallbackStartTail) => {
-          progressCallbackStartTail = value;
-        },
-      },
-    },
-  );
+  state.recordAgentDispatchStarted();
+  const nextState = extendPreparedDispatchState(state, {
+    maybeSendWorkingStatus,
+    sendPlanUpdate,
+    summarizeApprovalLabel,
+    summarizePatchLabel,
+    cleanBlockTtsDirectiveText,
+    resolveToolDeliveryPayload,
+    typing,
+    shouldSuppressProgressDelivery,
+    markVisibleToolErrorProgress,
+    hasFailedProgressStatus,
+    shouldForwardFailedProgress,
+    shouldBufferFailedProgress,
+    enqueuePendingFailedProgressDelivery,
+    discardPendingFailedProgressDeliveries,
+    flushPendingFailedProgressDeliveries,
+    hasPendingFailedProgressDeliveries,
+    hasVisibleToolErrorProgress: () => observedVisibleToolErrorProgress,
+    shouldSuppressToolErrorWarnings,
+    suppressToolErrorWarnings,
+    onToolResultFromReplyOptions,
+    onPlanUpdateFromReplyOptions,
+    onApprovalEventFromReplyOptions,
+    onPatchSummaryFromReplyOptions,
+    shouldForwardToolResultProgressCallbackBase,
+    shouldForwardToolResultProgressCallback,
+    waitForPendingDirectBlockReplyDelivery,
+    shouldForwardProgressCallback,
+    preserveProgressCallbackStartOrder,
+    wrapProgressCallback,
+    deliverStandaloneCommentaryProgress,
+    canForwardSuppressedSourceItemEvents,
+    onItemEvent,
+    replyResolver,
+    replyConfig,
+    progressState,
+  });
   return { status: "ready" as const, state: nextState };
 }
 
