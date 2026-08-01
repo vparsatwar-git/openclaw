@@ -109,10 +109,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     voiceOutcome: Promise<ReplyDispatchDeliveryOutcome>,
   ) => {
     const directiveFallbackText =
-      !state.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText
-        ? resolveDirectiveOnlyTtsCaptionText(state.accumulatedBlockText)
+      !state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText
+        ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
         : undefined;
-    const fallbackText = directiveFallbackText ?? state.accumulatedBlockText;
+    const fallbackText = directiveFallbackText ?? state.progressState.accumulatedBlockText;
     if (!fallbackText.trim()) {
       return;
     }
@@ -280,7 +280,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         throwIfDispatchOperationAborted();
         if (ttsSyntheticReply.mediaUrl) {
           const directiveConsumedAllText =
-            !state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText != null;
+            !state.progressState.deliveredAnyVisibleBlockText &&
+            state.cleanBlockTtsDirectiveText != null;
           const directiveCaptionText =
             canCaptionFinalTts && directiveConsumedAllText
               ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
@@ -352,7 +353,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         !ttsMediaDelivered &&
         state.progressState.accumulatedBlockText.trim() &&
         (willUseCaptionedFinalTts ||
-          (!state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText != null))
+          (!state.progressState.deliveredAnyVisibleBlockText &&
+            state.cleanBlockTtsDirectiveText != null))
       ) {
         try {
           throwIfDispatchOperationAborted();
