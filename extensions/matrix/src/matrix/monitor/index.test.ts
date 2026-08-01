@@ -63,6 +63,7 @@ const hoisted = vi.hoisted(() => {
     hasPersistedSyncState: vi.fn(() => false),
     stopSyncWithoutPersist: vi.fn(),
     drainPendingDecryptions: vi.fn(async () => undefined),
+    setSyncAdmissionGate: vi.fn(),
   });
   const createMatrixRoomMessageHandler = vi.fn(() => vi.fn());
   const createDirectRoomTracker = vi.fn(
@@ -377,6 +378,8 @@ vi.mock("./ingress.js", () => ({
           await Promise.all(inFlight);
         }),
         waitForIdle: vi.fn(async () => {}),
+        waitForAdmissions: vi.fn(async () => {}),
+        getAdmissionFailure: vi.fn(() => null),
       };
     },
   ),
