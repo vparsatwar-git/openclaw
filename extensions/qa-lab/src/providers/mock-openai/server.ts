@@ -33,6 +33,7 @@ import {
   QA_TOOL_LOOP_GLOBAL_BREAKER_PROMPT_RE,
   QA_PROVIDER_HTTP_503_AFTER_TOOL_PROMPT_RE,
   QA_GROUP_VISIBLE_REPLY_TOOL_PROMPT_RE,
+  QA_MSTEAMS_THREAD_DEDUPE_PROMPT_RE,
   QA_A2A_MESSAGE_TOOL_MIRROR_PROMPT_RE,
   QA_GROUP_MESSAGE_UNAVAILABLE_FALLBACK_PROMPT_RE,
   QA_STRANDED_FINAL_RECOVERY_PROMPT_RE,
@@ -405,7 +406,20 @@ function buildScenarioToolCallEvents(
     hasToolDefinition(body, name) ||
     !hasCodeModeExecSurface(body)
   ) {
-    return buildRawToolCallEventsWithArgs(name, args);
+    const declaration = [
+      ...(Array.isArray(body.tools) ? body.tools : []),
+      ...(Array.isArray(body.dynamicTools) ? body.dynamicTools : []),
+    ].find((tool) => findNamedToolDefinition(tool, name));
+    // Codex registers namespaced tools by their complete wire identity;
+    // emitting only the nested name makes direct-only lifecycle tools unusable.
+    const namespace =
+      declaration &&
+      typeof declaration === "object" &&
+      declaration.type === "namespace" &&
+      typeof declaration.name === "string"
+        ? declaration.name
+        : undefined;
+    return buildRawToolCallEventsWithArgs(name, args, namespace);
   }
   const encodedTarget = encodeCodeModeTarget(name, args);
   return buildRawToolCallEventsWithArgs("exec", {
@@ -680,9 +694,11 @@ async function buildResponsesPayload(
   if (QA_SUBAGENT_DIRECT_FALLBACK_WORKER_RE.test(prompt)) {
     return buildAssistantEvents(QA_SUBAGENT_DIRECT_FALLBACK_MARKER);
   }
+  // Protected completion context is excluded from the current user prompt;
+  // ignoring it replays the historical kickoff and recursively spawns workers.
   if (
-    prompt.includes(QA_SUBAGENT_DIRECT_FALLBACK_MARKER) &&
-    /Internal task completion event/i.test(prompt)
+    allInputText.includes(QA_SUBAGENT_DIRECT_FALLBACK_MARKER) &&
+    /Internal task completion event/i.test(allInputText)
   ) {
     return buildAssistantEvents("");
   }
@@ -1020,6 +1036,18 @@ async function buildResponsesPayload(
       });
     }
     return buildAssistantEvents("");
+  }
+  if (QA_MSTEAMS_THREAD_DEDUPE_PROMPT_RE.test(allInputText)) {
+    const marker = exactMarkerDirective ?? exactReplyDirective ?? "QA-MSTEAMS-THREAD-DEDUPE-OK";
+    const target = /msteams message target:\s*`([^`]+)`/iu.exec(prompt)?.[1]?.trim();
+    if (!toolOutput && hasDeclaredTool(body, "message")) {
+      return buildToolCallEventsWithArgs("message", {
+        action: "send",
+        message: marker,
+        ...(target ? { target } : {}),
+      });
+    }
+    return buildAssistantEvents(marker);
   }
   if (QA_GROUP_MESSAGE_UNAVAILABLE_FALLBACK_PROMPT_RE.test(allInputText)) {
     return buildAssistantEvents(
@@ -1485,14 +1513,10 @@ async function buildResponsesPayload(
     });
   }
   const isSubagentFanoutPrompt = /subagent fanout synthesis check/i.test(allInputText);
-  const currentFanoutInstructions = [
-    extractInstructionsText(body),
-    extractAllInputTexts(
-      input.filter((item) => item.role === "system" || item.role === "developer"),
-    ),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const currentFanoutInstructions = extractAllRequestTexts(
+    input.filter((item) => item.role === "system" || item.role === "developer"),
+    body,
+  );
   const fanoutRequiresFinalMessage =
     /visible source replies are not automatically delivered for this run\.\s*use `?message\(action=send\)`?[\s\S]*set `?final=true`?/i.test(
       currentFanoutInstructions,
