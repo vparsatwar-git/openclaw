@@ -412,7 +412,7 @@ export function readWorkspaceStateSnapshot(
       });
     }
     return snapshot;
-  });
+  }, options);
 }
 
 export function mergeWorkspaceSetupState(

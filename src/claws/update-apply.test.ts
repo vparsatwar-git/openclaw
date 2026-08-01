@@ -604,7 +604,7 @@ describe("applyClawUpdatePlan", () => {
       adapterIdentity: extensionProvenance.adapterIdentity,
     };
     const buildAddPlan = vi.fn(async (params: Parameters<typeof buildClawAddPlan>[0]) => {
-      const preflight = await params.context.packagePreflight?.(
+      const preflight = await params.context?.packagePreflight?.(
         targetPackage,
         addPlan.agent.workspace,
       );
