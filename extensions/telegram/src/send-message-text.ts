@@ -218,7 +218,7 @@ export function createTelegramTextSender(config: {
   const createTextDelivery = (context: string) => {
     type PendingDeliveredTextChunk = {
       result: TelegramMessageLike;
-      messageId: string | number;
+      messageId: number;
       acceptedParams?: TelegramThreadScopedParams | TelegramRichMessageContextParams;
       plainText: string;
       reportChatId: string | number;
@@ -245,7 +245,7 @@ export function createTelegramTextSender(config: {
       let keyboardOnMessage = entry.attemptedWithKeyboard;
       if (finalPart && replyMarkup && !entry.attemptedWithKeyboard) {
         try {
-          await api.editMessageReplyMarkup(entry.reportChatId, Number(entry.messageId), {
+          await api.editMessageReplyMarkup(entry.reportChatId, entry.messageId, {
             reply_markup: replyMarkup,
           });
           keyboardOnMessage = true;
