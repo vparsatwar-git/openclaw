@@ -1,5 +1,10 @@
 /** Main agent command orchestration for sessions, model selection, delivery, and attempts. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isAuditLedgerEnabled } from "../audit/audit-config.js";
+import {
+  enqueueExecutionIdentityContextAtAdmission,
+  type ExecutionIdentityAdmissionFacts,
+} from "../audit/execution-identity-admission.js";
 import type { VerboseLevel } from "../auto-reply/thinking.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -47,7 +52,11 @@ import { loadSessionStoreRuntime, resolveAgentCommandDeps } from "./command/runt
 import { persistSessionEntry, prepareCurrentRunDelivery } from "./command/session-helpers.js";
 import { prepareEmbeddedSessionState } from "./command/session-preparation.js";
 import { clearRotatedSessionMetadata } from "./command/session.js";
-import type { AgentCommandIngressOpts, AgentCommandOpts } from "./command/types.js";
+import type {
+  AgentCommandGatewayIngressOpts,
+  AgentCommandIngressOpts,
+  AgentCommandOpts,
+} from "./command/types.js";
 import {
   removeInternalSessionEffectsSession,
   resolveInternalSessionEffectsTarget,
@@ -62,6 +71,7 @@ const log = createSubsystemLogger("agents/agent-command");
 async function agentCommandInternal(
   prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>,
   initialOpts: AgentCommandOpts,
+  admissionIngress: ExecutionIdentityAdmissionFacts["ingress"],
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
@@ -220,6 +230,27 @@ async function agentCommandInternal(
       },
     });
     return await sessionWorkAdmission.run(async () => {
+      // Session work admission owns these facts. Capture/enqueue stays bounded;
+      // the audit worker may persist later and can never turn evidence loss into run loss.
+      enqueueExecutionIdentityContextAtAdmission(
+        {
+          runId,
+          agentId: sessionAgentId,
+          ingress: admissionIngress,
+          runtime: {
+            kind: !isRawModelRun && acpResolution?.kind === "ready" ? "acp" : "embedded",
+          },
+        },
+        {
+          enabled: isAuditLedgerEnabled(cfg),
+          ...(opts.executionIdentityAdmission
+            ? {
+                token: opts.executionIdentityAdmission.token,
+                retryOnly: opts.executionIdentityAdmission.retryOnly,
+              }
+            : {}),
+        },
+      );
       if (opts.deliver === true) {
         const sendPolicy = resolveSendPolicy({
           cfg,
@@ -540,9 +571,9 @@ async function agentCommandInternal(
   }
 }
 
-/** Runs an agent turn from CLI/runtime options against the resolved session and model policy. */
-export async function agentCommand(
+async function agentCommandWithAdmissionIngress(
   opts: AgentCommandOpts,
+  admissionIngress: ExecutionIdentityAdmissionFacts["ingress"],
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
@@ -562,24 +593,60 @@ export async function agentCommand(
           opts: {
             ...opts,
             lifecycleGeneration,
-            // agentCommand is the trusted-operator entrypoint used by CLI/local flows.
-            // Ingress callers must opt into owner identity explicitly via
-            // agentCommandFromIngress so network-facing paths cannot inherit this default by accident.
+            // Direct local and system entrypoints retain their established trusted
+            // execution semantics. Network ingress must opt into owner identity.
             senderIsOwner: opts.senderIsOwner ?? true,
-            // Local/CLI callers are trusted by default for per-run model overrides.
+            // Direct callers retain the established per-run model-override default.
             allowModelOverride: opts.allowModelOverride ?? true,
           },
           prepare: async (preparedOpts) =>
             await prepareAgentCommandExecution(preparedOpts, runtime),
           run: async (prepared) =>
-            await agentCommandInternal(prepared, prepared.opts, runtime, resolvedDeps),
+            await agentCommandInternal(
+              prepared,
+              prepared.opts,
+              admissionIngress,
+              runtime,
+              resolvedDeps,
+            ),
         }),
     ),
   );
 }
 
+/** Runs an authoritative local-CLI turn against the resolved session and model policy. */
+export async function agentCommand(
+  opts: AgentCommandOpts,
+  runtime: RuntimeEnv = defaultRuntime,
+  deps?: CliDeps,
+) {
+  return await agentCommandWithAdmissionIngress(
+    opts,
+    { kind: "local-cli", boundary: "agent-command.local", state: "present" },
+    runtime,
+    deps,
+  );
+}
+
+/** Runs a system-owned turn whose producer supplies its authoritative admission boundary. */
+export async function agentCommandFromSystem(
+  opts: AgentCommandOpts,
+  admission: { boundary: string },
+  runtime: RuntimeEnv = defaultRuntime,
+  deps?: CliDeps,
+) {
+  // Keep system turns on the established trusted execution path while recording
+  // their producer-owned ingress fact instead of silently relabeling them as CLI.
+  return await agentCommandWithAdmissionIngress(
+    opts,
+    { kind: "system", boundary: admission.boundary, state: "present" },
+    runtime,
+    deps,
+  );
+}
+
 async function agentCommandFromIngressInternal(
-  opts: AgentCommandIngressOpts,
+  opts: AgentCommandGatewayIngressOpts,
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
   recovery?: {
@@ -602,7 +669,14 @@ async function agentCommandFromIngressInternal(
       },
       prepare: async (preparedOpts) => await prepareAgentCommandExecution(preparedOpts, runtime),
       restoreAdmittedRecovery: recovery?.restoreAdmittedRecovery,
-      run: async (prepared) => await agentCommandInternal(prepared, prepared.opts, runtime, deps),
+      run: async (prepared) =>
+        await agentCommandInternal(
+          prepared,
+          prepared.opts,
+          { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
+          runtime,
+          deps,
+        ),
     });
 
     if (result) {
@@ -624,7 +698,7 @@ export async function agentCommandFromIngress(
 
 /** Internal Gateway entrypoint that restores a rejected restart-recovery admission. */
 export async function agentCommandFromGatewayIngress(
-  opts: AgentCommandIngressOpts,
+  opts: AgentCommandGatewayIngressOpts,
   runtime: RuntimeEnv,
   deps: CliDeps | undefined,
   recovery: {

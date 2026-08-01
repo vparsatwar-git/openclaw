@@ -2,13 +2,20 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { auditHandlers, testApi } from "./audit.js";
 
-const listAuditEvents = vi.hoisted(() => vi.fn());
+const { inspectExecutionIdentityRun, listAuditEvents } = vi.hoisted(() => ({
+  inspectExecutionIdentityRun: vi.fn(),
+  listAuditEvents: vi.fn(),
+}));
 
 vi.mock("../../audit/audit-event-store.js", () => ({ listAuditEvents }));
+vi.mock("../../audit/execution-identity-context.js", () => ({ inspectExecutionIdentityRun }));
 
 const accountRef = `hmac-sha256:v1:${"a".repeat(32)}:${"b".repeat(64)}`;
 
-async function runAuditHandler(method: "audit.activity.list" | "audit.list", params: object) {
+async function runAuditHandler(
+  method: "audit.activity.list" | "audit.list" | "audit.run.inspect",
+  params: object,
+) {
   const respond = vi.fn();
   await expectDefined(
     auditHandlers[method],
@@ -39,6 +46,19 @@ describe("audit gateway methods", () => {
         },
       ],
       nextCursor: 10,
+    });
+    inspectExecutionIdentityRun.mockReset();
+    inspectExecutionIdentityRun.mockReturnValue({
+      schemaVersion: 1,
+      run: { runId: "run-1", status: "unknown" },
+      identity: {
+        state: "unknown",
+        reasonCode: "run_not_found",
+        missingEvidence: ["run.record"],
+        remediation: [{ code: "verify_run_id", text: "Verify the exact run id." }],
+      },
+      decisions: [],
+      coverage: { state: "unknown", missingEvidence: ["run.record"] },
     });
   });
 
@@ -208,4 +228,89 @@ describe("audit gateway methods", () => {
       expect(listAuditEvents).toHaveBeenCalledWith(expect.objectContaining({ cursor: 11 }));
     },
   );
+
+  it("projects exact-run identity with bounded decision pagination", async () => {
+    const respond = await runAuditHandler("audit.run.inspect", {
+      runId: "run-1",
+      decisionCursor: " 1 ",
+      decisionLimit: 25,
+    });
+
+    expect(inspectExecutionIdentityRun).toHaveBeenCalledWith({
+      runId: "run-1",
+      executionLimit: 50,
+      decisionOffset: 1,
+      decisionLimit: 25,
+    });
+    expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ schemaVersion: 1 }));
+  });
+
+  it("projects exact execution selection and bounded run discovery pagination", async () => {
+    await runAuditHandler("audit.run.inspect", {
+      executionId: "execution-1",
+      decisionLimit: 20,
+    });
+    expect(inspectExecutionIdentityRun).toHaveBeenLastCalledWith({
+      executionId: "execution-1",
+      decisionLimit: 20,
+    });
+
+    await runAuditHandler("audit.run.inspect", {
+      runId: "run-1",
+      executionCursor: " 2 ",
+      executionLimit: 10,
+    });
+    expect(inspectExecutionIdentityRun).toHaveBeenLastCalledWith({
+      runId: "run-1",
+      executionOffset: 2,
+      executionLimit: 10,
+      decisionLimit: 50,
+    });
+  });
+
+  it("returns an expired exact-run diagnostic without context fields or decisions", async () => {
+    inspectExecutionIdentityRun.mockReturnValue({
+      schemaVersion: 1,
+      run: { runId: "expired-run", status: "known" },
+      identity: {
+        state: "unsupported",
+        reasonCode: "identity_context_unavailable",
+        missingEvidence: ["identity.context"],
+        remediation: [
+          {
+            code: "run_again_after_expiry",
+            text: "This run's identity context is outside the 30-day retention window; run the operation again to record a new context.",
+          },
+        ],
+      },
+      decisions: [],
+      coverage: { state: "unsupported", missingEvidence: ["identity.context"] },
+    });
+
+    const respond = await runAuditHandler("audit.run.inspect", { runId: "expired-run" });
+    const result = respond.mock.calls[0]?.[1] as Record<string, unknown>;
+
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          state: "unsupported",
+          reasonCode: "identity_context_unavailable",
+        }),
+        decisions: [],
+      }),
+    );
+    expect(JSON.stringify(result)).not.toContain("contextId");
+    expect(JSON.stringify(result)).not.toContain("run_admission_identity_not_evaluated");
+  });
+
+  it("rejects malformed run-inspection input before storage access", async () => {
+    expect(
+      await runAuditHandler("audit.run.inspect", { runId: "", extra: true }),
+    ).toHaveBeenCalledWith(false, undefined, expect.any(Object));
+    expect(
+      await runAuditHandler("audit.run.inspect", { runId: "run-1", decisionCursor: "0" }),
+    ).toHaveBeenCalledWith(false, undefined, expect.any(Object));
+    expect(inspectExecutionIdentityRun).not.toHaveBeenCalled();
+  });
 });
