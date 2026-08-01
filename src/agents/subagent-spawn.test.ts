@@ -1005,6 +1005,7 @@ describe("spawnSubagentDirect seam flow", () => {
     const childSessionKey = result.childSessionKey as string;
     expect(hoisted.updateSessionStoreMock).toHaveBeenCalledTimes(2);
     expect(persistedStore?.[childSessionKey]).toMatchObject({
+      sessionId: result.sessionId,
       spawnedBy: "agent:main:main",
       completionOwnerSessionKey: "agent:main:main",
       parentSessionKey: "agent:main:main",
