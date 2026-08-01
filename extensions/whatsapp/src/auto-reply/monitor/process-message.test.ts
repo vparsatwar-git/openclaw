@@ -68,7 +68,10 @@ vi.mock("../../identity.js", async (importOriginal) => {
   return {
     ...actual,
     getPrimaryIdentityId: () => null,
-    getSelfIdentity: () => ({ e164: "+15550001111" }),
+    getSelfIdentity: (msg: Parameters<typeof actual.getSelfIdentity>[0]) => {
+      const identity = actual.getSelfIdentity(msg);
+      return identity.e164 || identity.jid || identity.lid ? identity : { e164: "+15550001111" };
+    },
     getSenderIdentity: () => ({ name: "Alice", e164: "+15550002222" }),
   };
 });
@@ -313,6 +316,33 @@ describe("processMessage group system prompt wiring", () => {
         }
       ).groupSystemPrompt,
     ).toBe("from config");
+  });
+
+  it("renders a native self-LID mention as the configured agent identity", async () => {
+    resolvePolicyMock.mockReturnValue(makePolicy(makeAccount()));
+    const msg = makeBaseMsg({ body: "@102740600565807 ?" });
+    msg.platform.self = {
+      e164: "+16154801390",
+      jid: "16154801390@s.whatsapp.net",
+      lid: "102740600565807@lid",
+    };
+    msg.group = {
+      ...msg.group,
+      mentions: { jids: ["102740600565807@lid"] },
+    };
+
+    await callProcessMessage({
+      cfg: {
+        agents: {
+          list: [{ id: "main", identity: { name: "Kit" } }],
+        },
+      },
+      msg,
+    });
+
+    expect(mockCallArg(buildContextMock, "buildWhatsAppInboundContext")).toMatchObject({
+      bodyForAgent: "@Kit ?",
+    });
   });
 
   it("marks detected WhatsApp slash messages as text command turns", async () => {
