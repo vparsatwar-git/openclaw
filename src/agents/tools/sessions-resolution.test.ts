@@ -8,6 +8,11 @@ const callGatewayMock = vi.fn();
 vi.mock("../../gateway/call.js", () => ({
   callGateway: (opts: unknown) => callGatewayMock(opts),
 }));
+const loggerMocks = vi.hoisted(() => ({ logWarn: vi.fn() }));
+vi.mock("../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../logger.js")>()),
+  logWarn: loggerMocks.logWarn,
+}));
 let resolveCurrentSessionClientAlias: typeof import("./sessions-resolution.js").resolveCurrentSessionClientAlias;
 let resolveDisplaySessionKey: typeof import("./sessions-resolution.js").resolveDisplaySessionKey;
 let resolveInternalSessionKey: typeof import("./sessions-resolution.js").resolveInternalSessionKey;
@@ -268,6 +273,72 @@ describe("resolved session visibility checks", () => {
       ok: true,
       key: "agent:main:subagent:worker-999",
       displayKey: "agent:main:subagent:worker-999",
+    });
+  });
+
+  it("redacts sensitive text in resolve-fallback and spawned-lookup warnings", async () => {
+    loggerMocks.logWarn.mockClear();
+    callGatewayMock.mockImplementation(async () => {
+      throw new Error("gateway refused Authorization: Bearer sk-evidence-secret-9f3a2c");
+    });
+    const result = await resolveVisibleSessionReference({
+      action: "history",
+      resolvedSession: {
+        ok: true,
+        key: "agent:main:worker",
+        displayKey: "agent:main:worker",
+        resolvedViaSessionId: false,
+      },
+      requesterSessionKey: "agent:main:main",
+      restrictToSpawned: true,
+      visibilitySessionKey: "agent:main:worker",
+    });
+    // Fail closed with the same retryable classification as the direct guard,
+    // not the generic sandboxed-session denial.
+    expect(result).toMatchObject({
+      ok: false,
+      status: "forbidden",
+      reason: "lookup-failed",
+      error:
+        "Session history denied because spawned-session ownership lookup failed (transient); retry the operation.",
+    });
+
+    // Both new warn paths must use the repository's redacting formatter.
+    const warnText = loggerMocks.logWarn.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(warnText).toContain("sessions-resolution: sessions.resolve threw");
+    expect(warnText).toContain("listSpawnedSessionKeys failed");
+    expect(warnText).not.toContain("sk-evidence-secret-9f3a2c");
+  });
+
+  it("keeps the generic sandboxed denial when the lookup succeeds but the target is not owned", async () => {
+    callGatewayMock.mockImplementation(async (request: { method?: string }) => {
+      if (request.method === "sessions.resolve") {
+        throw new Error("resolve unavailable");
+      }
+      if (request.method === "sessions.list") {
+        return { sessions: [] };
+      }
+      return {};
+    });
+
+    const result = await resolveVisibleSessionReference({
+      action: "history",
+      resolvedSession: {
+        ok: true,
+        key: "agent:main:worker",
+        displayKey: "agent:main:worker",
+        resolvedViaSessionId: false,
+      },
+      requesterSessionKey: "agent:main:main",
+      restrictToSpawned: true,
+      visibilitySessionKey: "agent:main:worker",
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      status: "forbidden",
+      error: "Session not visible from this sandboxed agent session: agent:main:worker",
+      displayKey: "agent:main:worker",
     });
   });
 });

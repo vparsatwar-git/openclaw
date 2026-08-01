@@ -20,6 +20,12 @@ import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db
 import { resolveSandboxedSessionToolContext } from "./sessions-access.js";
 import { testing as sessionsResolutionTesting } from "./sessions-resolution.test-support.js";
 
+const loggerMocks = vi.hoisted(() => ({ logWarn: vi.fn() }));
+vi.mock("../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../logger.js")>()),
+  logWarn: loggerMocks.logWarn,
+}));
+
 describe("resolveSessionToolsVisibility", () => {
   it("defaults to tree when unset or invalid", () => {
     expect(resolveSessionToolsVisibility({} as unknown as OpenClawConfig)).toBe("tree");
@@ -420,6 +426,7 @@ describe("createSessionVisibilityGuard", () => {
     expect(guard.check("agent:codex:acp:child-1")).toEqual({
       allowed: false,
       status: "forbidden",
+      reason: "policy",
       error:
         "Session history visibility is restricted. Set tools.sessions.visibility=all and tools.agentToAgent.enabled=true to allow cross-agent access; use tools.agentToAgent.allow to restrict permitted agent pairs.",
     });
@@ -518,6 +525,7 @@ describe("createSessionVisibilityGuard", () => {
     expect(guard.check("agent:ops:main")).toEqual({
       allowed: false,
       status: "forbidden",
+      reason: "policy",
       error:
         "Agent-to-agent messaging is disabled. Set tools.agentToAgent.enabled=true to allow cross-agent sends.",
     });
@@ -535,8 +543,102 @@ describe("createSessionVisibilityGuard", () => {
     expect(guard.check("agent:main:forum:group:1")).toEqual({
       allowed: false,
       status: "forbidden",
+      reason: "policy",
       error:
         "Session history visibility is restricted to the current session (tools.sessions.visibility=self).",
     });
+  });
+
+  it("marks tree-visibility denial as lookup-failed when spawned lookup throws", async () => {
+    loggerMocks.logWarn.mockClear();
+    sessionsResolutionTesting.setDepsForTest({
+      callGateway: vi.fn(async () => {
+        throw new Error("transport timeout Authorization: Bearer sk-evidence-secret-9f3a2c");
+      }) as never,
+    });
+    try {
+      const guard = await createSessionVisibilityGuard({
+        action: "history",
+        requesterSessionKey: "agent:main:main",
+        visibility: "tree",
+        a2aPolicy: createAgentToAgentPolicy({} as unknown as OpenClawConfig),
+      });
+
+      const result = guard.check("agent:main:subagent:child-1");
+      // Fail-closed: still denied, but distinguishable from a policy denial.
+      expect(result.allowed).toBe(false);
+      expect(result).toMatchObject({
+        status: "forbidden",
+        reason: "lookup-failed",
+      });
+      if (!result.allowed) {
+        expect(result.error).toMatch(/ownership lookup failed/i);
+      }
+      // The warn log must carry the requester key and the underlying error, but
+      // sensitive text inside the error must go through the repository's
+      // redacting formatter (P1 security finding).
+      const warnText = loggerMocks.logWarn.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(warnText).toContain("requester=agent:main:main");
+      expect(warnText).not.toContain("sk-evidence-secret-9f3a2c");
+    } finally {
+      sessionsResolutionTesting.setDepsForTest();
+    }
+  });
+
+  it("keeps watched same-agent group reads allowed when the spawned lookup throws", async () => {
+    const tempDirs: string[] = [];
+    const stateDir = makeTempDir(tempDirs, "openclaw-session-visibility-");
+    closeOpenClawStateDatabaseForTest();
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    try {
+      const requesterSessionKey = "agent:main:main";
+      const watchedSessionKey = "agent:main:telegram:group:watched";
+      expect(
+        registerMainSessionGroupWatch({
+          sessionKey: watchedSessionKey,
+          agentId: "main",
+          entry: { sessionId: "watched", updatedAt: Date.now(), chatType: "group" },
+          dmScope: "main",
+        }),
+      ).toBe(true);
+      expect(listAmbientGroupWatchTargets(requesterSessionKey)).toEqual(
+        new Set([watchedSessionKey]),
+      );
+
+      sessionsResolutionTesting.setDepsForTest({
+        callGateway: vi.fn(async () => {
+          throw new Error("transport timeout");
+        }) as never,
+      });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const guard = await createSessionVisibilityGuard({
+          action: "history",
+          requesterSessionKey,
+          visibility: "tree",
+          a2aPolicy: createAgentToAgentPolicy({} as unknown as OpenClawConfig),
+        });
+
+        // The durable watched-group allowance does not depend on the spawned
+        // lookup; it must survive a failed lookup (P1 regression guard).
+        expect(guard.check(watchedSessionKey)).toEqual({ allowed: true });
+        // A non-watched, non-spawned same-agent target still fails closed, but
+        // the denial is distinguishable from a genuine policy denial.
+        expect(guard.check("agent:main:telegram:group:unwatched")).toEqual({
+          allowed: false,
+          status: "forbidden",
+          reason: "lookup-failed",
+          error:
+            "Session history denied because spawned-session ownership lookup failed (transient); retry the operation.",
+        });
+      } finally {
+        warnSpy.mockRestore();
+        sessionsResolutionTesting.setDepsForTest();
+      }
+    } finally {
+      closeOpenClawStateDatabaseForTest();
+      vi.unstubAllEnvs();
+      cleanupTempDirs(tempDirs);
+    }
   });
 });

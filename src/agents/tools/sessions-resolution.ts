@@ -12,11 +12,12 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { logWarn } from "../../logger.js";
 import {
-  createSessionVisibilityChecker,
-  listSpawnedSessionKeys,
+  listSpawnedSessionKeysWithResult,
   sessionVisibilityGatewayTesting,
-} from "../../plugin-sdk/session-visibility.js";
+} from "../../plugin-sdk/session-visibility-internal.js";
+import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import {
   isAcpSessionKey,
   isIncognitoSessionKey,
@@ -93,13 +94,15 @@ export function resolveCurrentSessionClientAlias(params: {
   return requesterKey;
 }
 
+type SpawnedVisibilityOutcome = "visible" | "not-owned" | "lookup-failed";
+
 async function isRequesterSpawnedSessionVisible(params: {
   requesterSessionKey: string;
   targetSessionKey: string;
   limit?: number;
-}): Promise<boolean> {
+}): Promise<SpawnedVisibilityOutcome> {
   if (params.requesterSessionKey === params.targetSessionKey) {
-    return true;
+    return "visible";
   }
   try {
     const resolved = await sessionsResolutionDeps.callGateway({
@@ -110,16 +113,24 @@ async function isRequesterSpawnedSessionVisible(params: {
       },
     });
     if (typeof resolved?.key === "string" && resolved.key.trim() === params.targetSessionKey) {
-      return true;
+      return "visible";
     }
-  } catch {
+  } catch (error) {
     // Fall back to the spawned-session listing path below.
+    logWarn(
+      `sessions-resolution: sessions.resolve threw for requester=${params.requesterSessionKey} target=${params.targetSessionKey}: ${formatErrorMessage(error)}`,
+    );
   }
-  const keys = await listSpawnedSessionKeys({
+  const result = await listSpawnedSessionKeysWithResult({
     requesterSessionKey: params.requesterSessionKey,
     limit: params.limit,
   });
-  return keys.has(params.targetSessionKey);
+  // A failed lookup fail-closes as a distinct, retryable outcome; it must not
+  // collapse into the generic sandboxed-session denial (review P1).
+  if (!result.ok) {
+    return "lookup-failed";
+  }
+  return result.keys.has(params.targetSessionKey) ? "visible" : "not-owned";
 }
 
 function looksLikeSessionKey(value: string): boolean {
@@ -173,8 +184,22 @@ type VisibleSessionReferenceResolution =
       ok: false;
       status: "forbidden";
       error: string;
+      reason?: "lookup-failed";
       displayKey: string;
     };
+
+function resolutionActionPrefix(action: "history" | "send" | "status" | "list"): string {
+  if (action === "history") {
+    return "Session history";
+  }
+  if (action === "send") {
+    return "Session send";
+  }
+  if (action === "status") {
+    return "Session status";
+  }
+  return "Session list";
+}
 
 function buildResolvedSessionReference(params: {
   key: string;
@@ -478,14 +503,23 @@ export async function resolveVisibleSessionReference(params: {
           requesterSessionKey: params.requesterSessionKey,
           targetSessionKey: resolvedKey,
         });
-  const visible =
-    Boolean(scopedAccess) ||
-    !shouldVerifySpawnedVisibility ||
-    (await isRequesterSpawnedSessionVisible({
-      requesterSessionKey: params.requesterSessionKey,
-      targetSessionKey: resolvedKey,
-    }));
-  if (!visible) {
+  if (Boolean(scopedAccess) || !shouldVerifySpawnedVisibility) {
+    return { ok: true, key: resolvedKey, displayKey };
+  }
+  const spawnedOutcome = await isRequesterSpawnedSessionVisible({
+    requesterSessionKey: params.requesterSessionKey,
+    targetSessionKey: resolvedKey,
+  });
+  if (spawnedOutcome === "lookup-failed") {
+    return {
+      ok: false,
+      status: "forbidden",
+      reason: "lookup-failed",
+      error: `${resolutionActionPrefix(params.action)} denied because spawned-session ownership lookup failed (transient); retry the operation.`,
+      displayKey,
+    };
+  }
+  if (spawnedOutcome === "not-owned") {
     return {
       ok: false,
       status: "forbidden",
