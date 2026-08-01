@@ -8,6 +8,7 @@ import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { assertNoSymlinkParents } from "../infra/fs-safe-advanced.js";
 import { FsSafeError, root as fsSafeRoot, type Root } from "../infra/fs-safe.js";
 import { resolveUserPath } from "../utils.js";
+import { planClawExtensions } from "./application-plan.js";
 import { digestClawMcpServer } from "./mcp.js";
 import { clawManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { MAX_MANAGED_FILE_BYTES, MAX_MANAGED_WORKSPACE_BYTES } from "./source-limits.js";
@@ -22,8 +23,10 @@ import {
   type ClawManifest,
   type ClawLocalPrerequisite,
   type ClawOpenClawProfile,
-  type ClawPackage,
+  type ClawPackagePreflight,
+  type ClawPackagePreflightResult,
   type ClawSourceIdentity,
+  type ClawWorkspaceSourceSnapshot,
 } from "./types.js";
 
 const AGENT_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -47,20 +50,7 @@ export type ClawAddPlanContext = {
   existingWorkspacePaths?: Iterable<string>;
   existingMcpServerNames?: Iterable<string>;
   existingMcpServers?: Record<string, Record<string, unknown>>;
-  packagePreflight?: (
-    pkg: ClawPackage,
-    workspace: string,
-  ) => Promise<{
-    ok: boolean;
-    action?: "install" | "reuse";
-    integrity?: string;
-    installId?: string;
-    warning?: string;
-    requirements?: ClawLocalPrerequisite[];
-    installedVersion?: string;
-    code?: string;
-    message?: string;
-  }>;
+  packagePreflight?: ClawPackagePreflight;
 };
 
 function canonicalWorkspacePath(value: string): string {
@@ -194,6 +184,8 @@ async function inspectWorkspaceFileAction(params: {
 export async function buildClawAddPlan(params: {
   manifest: ClawManifest;
   clawMarkdownBody?: Buffer;
+  packageBootstrap?: ClawWorkspaceSourceSnapshot;
+  includePackageBootstrap?: boolean;
   openClawProfile?: ClawOpenClawProfile;
   source: ClawSourceIdentity;
   diagnostics?: ClawDiagnostic[];
@@ -301,6 +293,27 @@ export async function buildClawAddPlan(params: {
       ? { reason: `Workspace ${JSON.stringify(workspace)} already exists.` }
       : {}),
   });
+
+  if (params.packageBootstrap && params.includePackageBootstrap !== false) {
+    actions.push({
+      kind: "bootstrap",
+      id: "BOOTSTRAP.md",
+      action: "write",
+      target: resolve(workspace, "BOOTSTRAP.md"),
+      source: params.packageBootstrap.realPath,
+      digest: params.packageBootstrap.digest,
+      details: {
+        sourcePath: params.packageBootstrap.sourcePath,
+        byteLength: params.packageBootstrap.byteLength,
+        expectedState: "absent-or-native-consumed",
+        lifecycle: "native-seed-once",
+      },
+      blocked: workspaceBlocked,
+      ...(workspaceBlocked
+        ? { reason: `Workspace ${JSON.stringify(workspace)} already exists.` }
+        : {}),
+    });
+  }
 
   const pendingWorkspaceFiles: PendingWorkspaceFileAction[] = [];
   async function addWorkspaceFileInspection(fileParams: {
@@ -443,7 +456,7 @@ export async function buildClawAddPlan(params: {
   }
 
   for (const pkg of params.manifest.packages) {
-    const preflight = context.packagePreflight
+    const preflight: ClawPackagePreflightResult = context.packagePreflight
       ? await context.packagePreflight(pkg, workspace)
       : {
           ok: false,
@@ -504,6 +517,32 @@ export async function buildClawAddPlan(params: {
       }),
     );
   }
+
+  const extensionPlan = await planClawExtensions({
+    extensions: params.openClawProfile?.extensions ?? [],
+    workspace,
+    packagePreflight: context.packagePreflight,
+  });
+  const extensions = extensionPlan.extensions;
+  const existingPackageActionIds = new Set(
+    actions.filter((action) => action.kind === "package").map((action) => action.id),
+  );
+  for (const [index, action] of extensionPlan.actions.entries()) {
+    if (existingPackageActionIds.has(action.id)) {
+      blockers.push(
+        blocker(
+          "extension_package_collision",
+          `$.profiles.openclaw.extensions[${index}]`,
+          `Extension package ${JSON.stringify(action.id)} is already declared by the portable manifest.`,
+        ),
+      );
+      continue;
+    }
+    actions.push(action);
+    existingPackageActionIds.add(action.id);
+  }
+  capabilityChanges.push(...extensionPlan.capabilityChanges);
+  blockers.push(...extensionPlan.blockers);
 
   const existingMcpServerNames = new Set(context.existingMcpServerNames ?? []);
   for (const [name, server] of Object.entries(params.manifest.mcpServers)) {
@@ -606,6 +645,7 @@ export async function buildClawAddPlan(params: {
         actions,
         capabilityChanges,
         blockers,
+        extensions,
       }),
     )
     .digest("hex")}`;
@@ -628,7 +668,10 @@ export async function buildClawAddPlan(params: {
       totalActions: actions.length,
       agentActions: actions.filter((action) => action.kind === "agent").length,
       workspaceActions: actions.filter(
-        (action) => action.kind === "workspace" || action.kind === "workspaceFile",
+        (action) =>
+          action.kind === "workspace" ||
+          action.kind === "bootstrap" ||
+          action.kind === "workspaceFile",
       ).length,
       packageActions: actions.filter((action) => action.kind === "package").length,
       mcpServerActions: actions.filter((action) => action.kind === "mcpServer").length,
@@ -642,6 +685,7 @@ export async function buildClawAddPlan(params: {
       ready: readinessRequirements.length === 0,
       requirements: readinessRequirements,
     },
+    extensions,
     blockers,
     diagnostics: params.diagnostics ?? [],
   };

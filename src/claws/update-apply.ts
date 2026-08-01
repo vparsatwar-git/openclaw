@@ -5,6 +5,7 @@ import { transformConfigFileWithRetry } from "../config/config.js";
 import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
+import { clawTargetPackages } from "./application-provenance.js";
 import {
   applyClawCronUpdate,
   ClawCronUpdateError,
@@ -32,7 +33,6 @@ import {
   CLAW_OUTPUT_STABILITY,
   type ClawManifest,
   type ClawOpenClawProfile,
-  type ClawPackage,
   type ClawSourceIdentity,
 } from "./types.js";
 import { buildClawUpdatePlan, type ClawUpdateAction, type ClawUpdatePlan } from "./update-plan.js";
@@ -181,6 +181,7 @@ export async function applyClawUpdatePlan(
   const targetAddPlan = await buildAddPlan({
     manifest: params.targetManifest,
     clawMarkdownBody: params.targetClawMarkdownBody,
+    includePackageBootstrap: false,
     openClawProfile: params.targetOpenClawProfile,
     source: params.targetSource,
     context: {
@@ -207,6 +208,11 @@ export async function applyClawUpdatePlan(
               ...(preflight.integrity ? { integrity: preflight.integrity } : {}),
               ...(preflight.installId ? { installId: preflight.installId } : {}),
               ...(preflight.warning ? { warning: preflight.warning } : {}),
+              ...(preflight.requirements ? { requirements: preflight.requirements } : {}),
+              ...(preflight.detectedFormat ? { detectedFormat: preflight.detectedFormat } : {}),
+              ...(preflight.mapped ? { mapped: preflight.mapped } : {}),
+              ...(preflight.unavailable ? { unavailable: preflight.unavailable } : {}),
+              ...(preflight.adapterIdentity ? { adapterIdentity: preflight.adapterIdentity } : {}),
             }
           : preflight;
       },
@@ -222,9 +228,7 @@ export async function applyClawUpdatePlan(
       "The target Claw cannot be safely materialized for update.",
     );
   }
-  const targetPackages = new Map<string, ClawPackage>(
-    params.targetManifest.packages.map((pkg) => [`${pkg.kind}:${pkg.ref}`, pkg] as const),
-  );
+  const targetPackages = clawTargetPackages(params.targetManifest, params.targetOpenClawProfile);
   for (const action of fresh.actions.filter(
     (candidate) =>
       candidate.kind === "package" &&
@@ -244,6 +248,7 @@ export async function applyClawUpdatePlan(
           integrity: details?.integrity,
           installId: details?.installId,
           riskWarning: details?.riskWarning,
+          extension: details?.extension,
         })
     ) {
       throw new ClawUpdateMutationError(
