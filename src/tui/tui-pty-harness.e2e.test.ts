@@ -309,6 +309,40 @@ describe.sequential("TUI PTY harness", () => {
     STARTUP_TEST_TIMEOUT_MS,
   );
 
+  it(
+    "cancels a buffered submit before Ctrl+D shutdown",
+    async () => {
+      const bufferedFixture = await startTuiFixture({
+        env: { OPENCLAW_TUI_PTY_SUBMIT_BURST_WINDOW_MS: "500" },
+      });
+      try {
+        const message = "buffered shutdown proof";
+        await bufferedFixture.run.waitForOutput("local ready", STARTUP_TIMEOUT_MS);
+        await bufferedFixture.run.write(`${message}\r`, { delay: false });
+        await bufferedFixture.waitForLogEntry(
+          (entry) =>
+            entry.method === "submitBurstCaptured" && objectFieldEquals(entry, "value", message),
+        );
+
+        await bufferedFixture.run.write("\u0004", { delay: false });
+        expect((await bufferedFixture.run.waitForExit()).exitCode).toBe(0);
+
+        const entries = await readFixtureLog(bufferedFixture.logPath);
+        expect(entries).toEqual(
+          expect.arrayContaining([expect.objectContaining({ method: "stop" })]),
+        );
+        expect(
+          entries.some(
+            (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", message),
+          ),
+        ).toBe(false);
+      } finally {
+        await bufferedFixture.cleanup();
+      }
+    },
+    STARTUP_TEST_TIMEOUT_MS,
+  );
+
   it.each([
     { name: "Ctrl+D", input: "\u0004" },
     { name: "/exit", input: "/exit\r" },
@@ -427,6 +461,12 @@ describe.sequential("TUI PTY harness", () => {
         await gapFixture.run.write("history gap proof\r");
         await gapFixture.waitForLogEntry((entry) => entry.method === "gapHistoryRecovered");
         await gapFixture.run.waitForOutput("PTY_GAP_RECOVERED");
+        const gapNotice = "gateway event gap: expected 4, got 5";
+        await gapFixture.run.waitForOutput(gapNotice);
+        const recoveredOutput = gapFixture.run.visibleOutput();
+        expect(recoveredOutput.lastIndexOf(gapNotice)).toBeGreaterThan(
+          recoveredOutput.lastIndexOf("PTY_GAP_RECOVERED"),
+        );
 
         await gapFixture.run.write("after gap recovery proof\r");
         await gapFixture.waitForLogEntry(
@@ -515,6 +555,21 @@ describe.sequential("TUI PTY harness", () => {
           entry.method === "sourceReplyMetadata" &&
           objectFieldEquals(entry, "text", "VISIBLE_TUI_SOURCE_REPLY_PROOF"),
       );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "renders an attachment-only assistant reply without exposing its source",
+    async () => {
+      await fixture.run.write("attachment-only assistant proof\r");
+      await fixture.waitForLogEntry((entry) => entry.method === "attachmentOnlyComplete");
+      await fixture.run.waitForOutput("Attached image");
+
+      const rendered = fixture.run.visibleOutput();
+      expect(rendered).not.toContain("SECRET_PTY_IMAGE_BYTES");
+      expect(rendered).not.toContain("SECRET_PTY_ARTIFACT");
+      expect(rendered).not.toContain("/Users/operator/private");
     },
     TEST_TIMEOUT_MS,
   );

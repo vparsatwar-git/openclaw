@@ -37,6 +37,7 @@ export type OllamaTagsResponse = {
 export type OllamaModelWithContext = OllamaTagModel & {
   contextWindow?: number;
   capabilities?: string[];
+  showInspectionFailed?: boolean;
 };
 
 const OLLAMA_SHOW_CONCURRENCY = 8;
@@ -81,12 +82,22 @@ export function resolveOllamaApiBase(configuredBaseUrl?: string): string {
 export type OllamaModelShowInfo = {
   contextWindow?: number;
   capabilities?: string[];
+  /** Distinguishes a failed request from a successful response that omitted capabilities. */
+  showInspectionFailed?: boolean;
 };
+
+const OLLAMA_FAILED_SHOW_INFO: OllamaModelShowInfo = Object.freeze({
+  showInspectionFailed: true,
+});
 
 type OllamaModelRequestOptions = {
   apiKey?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+};
+
+type OllamaModelShowRequestOptions = OllamaModelRequestOptions & {
+  auditContext?: string;
 };
 
 export function throwIfOllamaRequestAborted(signal?: AbortSignal): void {
@@ -145,74 +156,85 @@ function parseOllamaNumCtxParameter(parameters: unknown): number | undefined {
   return lastValue;
 }
 
+export async function readOllamaModelShowInfo(
+  apiBase: string,
+  modelName: string,
+  opts?: OllamaModelShowRequestOptions,
+): Promise<OllamaModelShowInfo> {
+  const normalizedApiBase = resolveOllamaApiBase(apiBase);
+  const auditContext = opts?.auditContext ?? "ollama-provider-models.show";
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (opts?.apiKey) {
+    headers.Authorization = `Bearer ${opts.apiKey}`;
+  }
+  const { response, release } = await fetchWithSsrFGuard({
+    url: `${normalizedApiBase}/api/show`,
+    init: {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model: modelName }),
+    },
+    // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
+    timeoutMs: Math.min(opts?.timeoutMs ?? OLLAMA_SHOW_TIMEOUT_MS, OLLAMA_SHOW_TIMEOUT_MS),
+    ...(opts?.signal ? { signal: opts.signal } : {}),
+    policy: buildOllamaBaseUrlSsrFPolicy(normalizedApiBase),
+    auditContext,
+  });
+  try {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Ollama model inspection failed with HTTP ${response.status}`);
+    }
+    const data = await readProviderJsonResponse<{
+      model_info?: Record<string, unknown>;
+      capabilities?: unknown;
+      parameters?: unknown;
+    }>(response, auditContext);
+
+    let contextWindow: number | undefined;
+    if (data.model_info) {
+      for (const [key, value] of Object.entries(data.model_info)) {
+        if (
+          key.endsWith(".context_length") &&
+          typeof value === "number" &&
+          Number.isFinite(value)
+        ) {
+          const ctx = Math.floor(value);
+          if (ctx > 0) {
+            contextWindow = ctx;
+            break;
+          }
+        }
+      }
+    }
+
+    const paramCtx = parseOllamaNumCtxParameter(data.parameters);
+    if (paramCtx !== undefined && (contextWindow === undefined || paramCtx > contextWindow)) {
+      contextWindow = paramCtx;
+    }
+
+    const capabilities = Array.isArray(data.capabilities)
+      ? (data.capabilities as unknown[]).filter(
+          (capability): capability is string => typeof capability === "string",
+        )
+      : undefined;
+
+    return { contextWindow, capabilities };
+  } finally {
+    await release();
+  }
+}
+
 export async function queryOllamaModelShowInfo(
   apiBase: string,
   modelName: string,
   opts?: OllamaModelRequestOptions,
 ): Promise<OllamaModelShowInfo> {
-  const normalizedApiBase = resolveOllamaApiBase(apiBase);
   try {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (opts?.apiKey) {
-      headers.Authorization = `Bearer ${opts.apiKey}`;
-    }
-    const { response, release } = await fetchWithSsrFGuard({
-      url: `${normalizedApiBase}/api/show`,
-      init: {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ name: modelName }),
-      },
-      // Guard-owned timeoutMs also bounds DNS/proxy preflight; init.signal does not.
-      timeoutMs: Math.min(opts?.timeoutMs ?? OLLAMA_SHOW_TIMEOUT_MS, OLLAMA_SHOW_TIMEOUT_MS),
-      ...(opts?.signal ? { signal: opts.signal } : {}),
-      policy: buildOllamaBaseUrlSsrFPolicy(normalizedApiBase),
-      auditContext: "ollama-provider-models.show",
-    });
-    try {
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        return {};
-      }
-      const data = await readProviderJsonResponse<{
-        model_info?: Record<string, unknown>;
-        capabilities?: unknown;
-        parameters?: unknown;
-      }>(response, "ollama-provider-models.show");
-
-      let contextWindow: number | undefined;
-      if (data.model_info) {
-        for (const [key, value] of Object.entries(data.model_info)) {
-          if (
-            key.endsWith(".context_length") &&
-            typeof value === "number" &&
-            Number.isFinite(value)
-          ) {
-            const ctx = Math.floor(value);
-            if (ctx > 0) {
-              contextWindow = ctx;
-              break;
-            }
-          }
-        }
-      }
-
-      const paramCtx = parseOllamaNumCtxParameter(data.parameters);
-      if (paramCtx !== undefined && (contextWindow === undefined || paramCtx > contextWindow)) {
-        contextWindow = paramCtx;
-      }
-
-      const capabilities = Array.isArray(data.capabilities)
-        ? (data.capabilities as unknown[]).filter((c): c is string => typeof c === "string")
-        : undefined;
-
-      return { contextWindow, capabilities };
-    } finally {
-      await release();
-    }
+    return await readOllamaModelShowInfo(apiBase, modelName, opts);
   } catch {
     throwIfOllamaRequestAborted(opts?.signal);
-    return {};
+    return OLLAMA_FAILED_SHOW_INFO;
   }
 }
 
@@ -264,10 +286,7 @@ export async function enrichOllamaModelsWithContext(
     const batchResults = await Promise.all(
       batch.map(async (model) => {
         const showInfo = await queryOllamaModelShowInfoCached(apiBase, model, opts);
-        return Object.assign({}, model, {
-          contextWindow: showInfo.contextWindow,
-          capabilities: showInfo.capabilities,
-        });
+        return Object.assign({}, model, showInfo);
       }),
     );
     enriched.push(...batchResults);
@@ -328,6 +347,7 @@ export function buildOllamaModelDefinition(
   modelId: string,
   contextWindow?: number,
   capabilities?: string[],
+  opts?: { showInspectionFailed?: boolean },
 ): ModelDefinitionConfig {
   const hasVision = capabilities?.includes("vision") ?? false;
   const input: ("text" | "image")[] = hasVision ? ["text", "image"] : ["text"];
@@ -336,18 +356,12 @@ export function buildOllamaModelDefinition(
     (capabilities === undefined
       ? isReasoningModelHeuristic(modelId)
       : capabilities.includes("thinking"));
-  const compat =
-    capabilities === undefined
-      ? {
-          supportsTools: true,
-          supportsUsageInStreaming: true,
-          supportsJsonSchemaResponseFormat: !isOllamaCloudModel(modelId),
-        }
-      : {
-          supportsTools: capabilities.includes("tools"),
-          supportsUsageInStreaming: true,
-          supportsJsonSchemaResponseFormat: !isOllamaCloudModel(modelId),
-        };
+  const compat = {
+    supportsTools:
+      opts?.showInspectionFailed === true ? false : (capabilities?.includes("tools") ?? true),
+    supportsUsageInStreaming: true,
+    supportsJsonSchemaResponseFormat: !isOllamaCloudModel(modelId),
+  };
   return {
     id: modelId,
     name: modelId,
@@ -459,7 +473,9 @@ export async function buildOllamaProvider(
     baseUrl: apiBase,
     api: "ollama",
     models: discovered.map((model) =>
-      buildOllamaModelDefinition(model.name, model.contextWindow, model.capabilities),
+      buildOllamaModelDefinition(model.name, model.contextWindow, model.capabilities, {
+        showInspectionFailed: model.showInspectionFailed,
+      }),
     ),
   };
 }

@@ -10,12 +10,6 @@ import type { Locator, Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-contract.js";
-import {
-  controlUiBrowserOnlySharedModuleAliases,
-  resolveExternalPackageAliasesForVite,
-  resolveSourcePackageAliasesForVite,
-  resolveTsconfigPathAliasesForVite,
-} from "../../vite.config.ts";
 import type { ControlUiBuildInfo } from "../build-info.ts";
 
 export function controlUiSessionPath(sessionKey: string, basePath = ""): string {
@@ -45,42 +39,68 @@ type ControlUiRouteTarget = {
   search?: string;
 };
 
+// Cold Vite route chunks can monopolize Chromium on loaded CI hosts. Keep the
+// wait browser-local, but allow enough time for the router to finish committing.
+const CONTROL_UI_ROUTE_TIMEOUT_MS = 60_000;
+
 /**
  * Wait for the browser router to commit a route, not merely update the URL.
  * Browser-local polling keeps readiness independent of host-side CDP scheduling.
  */
 export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTarget) {
-  const handle = await page.waitForFunction(
-    (expected) => {
-      const app = document.querySelector("openclaw-app") as HTMLElement & {
-        runtime?: {
-          router: {
-            getState: () => {
-              status: string;
-              resolvedLocation: { pathname: string } | null;
-              matches: { routeId: string }[];
-              pendingMatches: unknown[];
+  try {
+    const handle = await page.waitForFunction(
+      (expected) => {
+        const app = document.querySelector("openclaw-app") as HTMLElement & {
+          runtime?: {
+            router: {
+              getState: () => {
+                status: string;
+                resolvedLocation: { pathname: string } | null;
+                matches: { routeId: string }[];
+                pendingMatches: unknown[];
+              };
             };
           };
         };
+        const state = app.runtime?.router.getState();
+        const pathname = window.location.pathname;
+        return (
+          state?.status === "success" &&
+          state.matches[0]?.routeId === expected.routeId &&
+          state.resolvedLocation?.pathname === pathname &&
+          state.pendingMatches.length === 0 &&
+          (expected.pathname === undefined || pathname === expected.pathname) &&
+          (expected.pathnamePrefix === undefined || pathname.startsWith(expected.pathnamePrefix)) &&
+          (expected.search === undefined || window.location.search === expected.search) &&
+          (expected.hash === undefined || window.location.hash === expected.hash)
+        );
+      },
+      target,
+      { timeout: CONTROL_UI_ROUTE_TIMEOUT_MS },
+    );
+    await handle.dispose();
+  } catch (error) {
+    const state = await page.evaluate(() => {
+      const app = document.querySelector("openclaw-app") as HTMLElement & {
+        runtime?: {
+          router: {
+            getState: () => unknown;
+          };
+        };
       };
-      const state = app.runtime?.router.getState();
-      const pathname = window.location.pathname;
-      return (
-        state?.status === "success" &&
-        state.matches[0]?.routeId === expected.routeId &&
-        state.resolvedLocation?.pathname === pathname &&
-        state.pendingMatches.length === 0 &&
-        (expected.pathname === undefined || pathname === expected.pathname) &&
-        (expected.pathnamePrefix === undefined || pathname.startsWith(expected.pathnamePrefix)) &&
-        (expected.search === undefined || window.location.search === expected.search) &&
-        (expected.hash === undefined || window.location.hash === expected.hash)
-      );
-    },
-    target,
-    { timeout: 30_000 },
-  );
-  await handle.dispose();
+      return {
+        hash: window.location.hash,
+        pathname: window.location.pathname,
+        router: app.runtime?.router.getState() ?? null,
+        search: window.location.search,
+      };
+    });
+    throw new Error(
+      `Control UI route did not settle at ${JSON.stringify(target)}; current state: ${JSON.stringify(state)}`,
+      { cause: error },
+    );
+  }
 }
 
 export async function waitForControlUiSettingsTakeover(
@@ -181,6 +201,8 @@ export type ControlUiMockGatewayScenario = {
     name: string;
     provider: string;
     available?: boolean;
+    contextWindow?: number;
+    supportsTools?: boolean;
   }>;
   /** Operator scopes returned by the mocked connect handshake. */
   operatorScopes?: string[];
@@ -280,10 +302,26 @@ export async function startControlUiE2eServer(
     builtAt: "2026-07-10T12:34:56.000Z",
     branch: null,
     dirty: false,
+    release: false,
     buildId: "e2e",
   },
 ): Promise<ControlUiE2eServer> {
-  const { createServer } = await import("vite");
+  // Shared browser fixtures import this helper; load filesystem-bound Vite
+  // configuration only when its Node-owned development server actually starts.
+  const [
+    { createServer },
+    { controlUiLocaleModulesPlugin },
+    {
+      controlUiBrowserOnlySharedModuleAliases,
+      resolveExternalPackageAliasesForVite,
+      resolveSourcePackageAliasesForVite,
+      resolveTsconfigPathAliasesForVite,
+    },
+  ] = await Promise.all([
+    import("vite"),
+    import("../../config/control-ui-locales.ts"),
+    import("../../vite.config.ts"),
+  ]);
   const repoRoot = resolveRepoRoot();
   const uiRoot = path.join(repoRoot, "ui");
   const port = await resolveAvailableLoopbackPort();
@@ -305,7 +343,7 @@ export async function startControlUiE2eServer(
       ],
     },
     publicDir: path.join(uiRoot, "public"),
-    plugins: [controlUiBrowserOnlySharedModuleAliases()],
+    plugins: [controlUiLocaleModulesPlugin(), controlUiBrowserOnlySharedModuleAliases()],
     resolve: {
       alias: [
         { find: "json5", replacement: json5EsmPath },
@@ -820,7 +858,14 @@ function installControlUiMockGateway(
       return;
     }
     const patch = { ...sessionPatches.get(params.key) };
-    for (const key of ["model", "thinkingLevel", "fastMode", "category", "pinned"] as const) {
+    for (const key of [
+      "model",
+      "thinkingLevel",
+      "fastMode",
+      "category",
+      "pinned",
+      "toolOverrides",
+    ] as const) {
       if (hasOwn(params, key)) {
         patch[key] = params[key];
       }
@@ -1326,7 +1371,7 @@ function installControlUiMockGateway(
         return { ok: true, updatedSessions: 0, ...groupsPayload() };
       }
       case "sessions.subscribe":
-        return { ok: true };
+        return { subscribed: true };
       case "sessions.messages.subscribe":
         return {
           key: isRecord(params) && typeof params.key === "string" ? params.key : "",
@@ -1376,6 +1421,7 @@ function installControlUiMockGateway(
     readonly protocol = "";
     readyState = MockWebSocket.CONNECTING;
     readonly url: string;
+    private tickTimer: number | null = null;
 
     constructor(url: string | URL) {
       super();
@@ -1395,7 +1441,7 @@ function installControlUiMockGateway(
       this.dispatchEvent(new Event("open"));
       this.deliver({
         event: "connect.challenge",
-        payload: { nonce: "control-ui-e2e-nonce" },
+        payload: { nonce: "control-ui-e2e-nonce", ts: Date.now() },
         type: "event",
       });
     }
@@ -1419,6 +1465,10 @@ function installControlUiMockGateway(
         return;
       }
       this.readyState = MockWebSocket.CLOSED;
+      if (this.tickTimer !== null) {
+        window.clearInterval(this.tickTimer);
+        this.tickTimer = null;
+      }
       sessionMessageSubscriptions.clear();
       stopRepeatingSessionEvents();
       this.dispatchEvent(new CloseEvent("close", { code, reason }));
@@ -1448,6 +1498,11 @@ function installControlUiMockGateway(
             ? { id, ok: false, error: mockError, type: "res" }
             : { id, ok: true, payload, type: "res" },
         );
+        if (!mockError && method === "connect" && this.readyState === MockWebSocket.OPEN) {
+          this.tickTimer = window.setInterval(() => {
+            this.deliver({ event: "tick", payload: {}, seq: ++seq, type: "event" });
+          }, 30_000);
+        }
         if (!mockError) {
           updateSessionMessageSubscription(method, frame.params);
         }

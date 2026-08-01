@@ -8,6 +8,7 @@ import { createSubsystemLogger, redactSensitiveText } from "./openclaw-runtime-i
 import {
   DREAMING_NARRATIVE_RUN_PREFIX,
   isDreamingNarrativeSessionStoreKey,
+  extractAgentIdFromSessionPath,
   extractAgentIdFromSessionsDir,
   HEARTBEAT_PROMPT,
   HEARTBEAT_TOKEN,
@@ -20,6 +21,7 @@ import {
   isSilentReplyPayloadText,
   isUsageCountedSessionTranscriptFileName,
   loadTranscriptEventsSync,
+  materializeSessionArchiveForRead,
   parseUsageCountedSessionIdFromFileName,
   parseSqliteSessionFileMarker,
   readTranscriptStatsSync,
@@ -369,15 +371,6 @@ export async function listSessionFilesForAgent(agentId: string): Promise<string[
   return (await listSessionTranscriptCorpusEntriesForAgent(agentId))
     .filter((entry) => entry.transcriptSource !== "sqlite")
     .map((entry) => entry.sessionFile);
-}
-
-function extractAgentIdFromSessionPath(absPath: string): string | null {
-  const parts = path.normalize(path.resolve(absPath)).split(path.sep).filter(Boolean);
-  const sessionsIndex = parts.lastIndexOf("sessions");
-  if (sessionsIndex < 2 || parts[sessionsIndex - 2] !== "agents") {
-    return null;
-  }
-  return parts[sessionsIndex - 1] || null;
 }
 
 export function sessionPathForFile(absPath: string): string {
@@ -822,7 +815,12 @@ export async function buildSessionEntry(
       }
       raw = (
         await retryTransientMemoryRead(
-          () => readRegularFile({ filePath: absPath }),
+          () =>
+            readRegularFile({
+              filePath: isUsageCountedSessionArchiveTranscriptPath(absPath)
+                ? materializeSessionArchiveForRead(absPath)
+                : absPath,
+            }),
           `read session transcript ${absPath}`,
         )
       ).buffer.toString("utf-8");
