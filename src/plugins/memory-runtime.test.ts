@@ -1,26 +1,58 @@
-/** Covers non-activating memory registry handles and requesting-agent workspace ownership. */
+/** Covers non-activating memory registry handles and memory.recall role selection. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
-import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 
-const mocks = vi.hoisted(() => ({
-  getMemoryRuntime: vi.fn(),
-  loadRuntimePluginRegistryHandle: vi.fn(),
-  resolveAgentWorkspaceDir: vi.fn(),
-}));
+const getLoadedRuntimePluginRegistryMock = vi.hoisted(() =>
+  vi.fn<typeof import("./active-runtime-registry.js").getLoadedRuntimePluginRegistry>(),
+);
+const loadRuntimePluginRegistryHandleMock = vi.hoisted(() =>
+  vi.fn<
+    typeof import("./runtime/standalone-runtime-registry-loader.js").loadRuntimePluginRegistryHandle
+  >(),
+);
+const getMemoryRuntimeMock = vi.hoisted(() =>
+  vi.fn<typeof import("./memory-state.js").getMemoryRuntime>(),
+);
+const getMemoryRuntimeForPluginMock = vi.hoisted(() =>
+  vi.fn<typeof import("./memory-state.js").getMemoryRuntimeForPlugin>(),
+);
+const listMemoryRuntimeRegistrationsMock = vi.hoisted(() =>
+  vi.fn<typeof import("./memory-state.js").listMemoryRuntimeRegistrations>(),
+);
+const resolveAgentWorkspaceDirMock = vi.hoisted(() =>
+  vi.fn<typeof import("../agents/agent-scope.js").resolveAgentWorkspaceDir>(),
+);
+const resolveAgentConfigMock = vi.hoisted(() =>
+  vi.fn<typeof import("../agents/agent-scope.js").resolveAgentConfig>((cfg, agentId) => {
+    const agents = (cfg as { agents?: { list?: Array<{ id?: string }> } }).agents?.list ?? [];
+    return agents.find((agent) => agent.id === agentId) as never;
+  }),
+);
+const resolveDefaultAgentIdMock = vi.hoisted(() =>
+  vi.fn<typeof import("../agents/agent-scope.js").resolveDefaultAgentId>(() => "main"),
+);
 
 vi.mock("../agents/agent-scope.js", () => ({
-  resolveAgentWorkspaceDir: mocks.resolveAgentWorkspaceDir,
+  listAgentEntries: (cfg: { agents?: { list?: unknown[] } }) => cfg.agents?.list ?? [],
+  resolveAgentConfig: resolveAgentConfigMock,
+  resolveAgentWorkspaceDir: resolveAgentWorkspaceDirMock,
+  resolveDefaultAgentId: resolveDefaultAgentIdMock,
+}));
+
+vi.mock("./active-runtime-registry.js", () => ({
+  getLoadedRuntimePluginRegistry: getLoadedRuntimePluginRegistryMock,
 }));
 
 vi.mock("./runtime/standalone-runtime-registry-loader.js", () => ({
-  loadRuntimePluginRegistryHandle: mocks.loadRuntimePluginRegistryHandle,
+  loadRuntimePluginRegistryHandle: loadRuntimePluginRegistryHandleMock,
 }));
 
-vi.mock("./memory-state.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./memory-state.js")>();
-  return { ...actual, getMemoryRuntime: mocks.getMemoryRuntime };
-});
+vi.mock("./memory-state.js", () => ({
+  getMemoryRuntime: () => getMemoryRuntimeMock(),
+  getMemoryRuntimeForPlugin: (pluginId: string) => getMemoryRuntimeForPluginMock(pluginId),
+  listMemoryRuntimeRegistrations: () => listMemoryRuntimeRegistrationsMock(),
+}));
 
 import {
   closeActiveMemorySearchManager,
@@ -28,7 +60,6 @@ import {
   getActiveMemorySearchManager,
   resolveActiveMemoryBackendConfig,
 } from "./memory-runtime.js";
-import { resetStandaloneMemoryRegistrySlot } from "./memory-runtime.test-support.js";
 
 function createRuntime() {
   return {
@@ -39,139 +70,184 @@ function createRuntime() {
   };
 }
 
-function createRegistry(runtime = createRuntime()) {
+function createRegistry(pluginId: string, runtime = createRuntime()) {
   const registry = createEmptyPluginRegistry();
-  registry.memoryCapabilities.push({ pluginId: "memory-core", capability: { runtime } });
+  registry.memoryCapabilities.push({ pluginId, capability: { runtime } });
   return { registry, runtime };
 }
 
-const memoryConfig = {
-  plugins: { slots: { memory: "memory-core" } },
-} as never;
+function expectMemoryRuntimeLoaded(config: OpenClawConfig, pluginIds: readonly string[]) {
+  expect(getLoadedRuntimePluginRegistryMock).toHaveBeenCalledWith({ requiredPluginIds: pluginIds });
+  expect(loadRuntimePluginRegistryHandleMock).toHaveBeenCalledWith({
+    requiredPluginIds: pluginIds,
+    loadOptions: {
+      config,
+      onlyPluginIds: pluginIds,
+      workspaceDir: "/workspace/main",
+    },
+  });
+}
 
 describe("memory runtime handles", () => {
   beforeEach(() => {
-    resetStandaloneMemoryRegistrySlot();
-    mocks.getMemoryRuntime.mockReset().mockReturnValue(undefined);
-    mocks.loadRuntimePluginRegistryHandle.mockReset();
-    mocks.resolveAgentWorkspaceDir
+    getLoadedRuntimePluginRegistryMock.mockReset().mockReturnValue(undefined);
+    loadRuntimePluginRegistryHandleMock.mockReset();
+    getMemoryRuntimeMock.mockReset().mockReturnValue(undefined);
+    getMemoryRuntimeForPluginMock.mockReset().mockReturnValue(undefined);
+    listMemoryRuntimeRegistrationsMock.mockReset().mockReturnValue([]);
+    resolveAgentConfigMock.mockClear();
+    resolveDefaultAgentIdMock.mockReset().mockReturnValue("main");
+    resolveAgentWorkspaceDirMock
       .mockReset()
       .mockImplementation((_cfg, agentId: string) =>
         agentId === "research" ? "/workspace/research" : "/workspace/main",
       );
   });
 
-  it("loads only the selected memory plugin into a non-activating handle", async () => {
-    const { registry, runtime } = createRegistry();
-    runtime.getMemorySearchManager.mockImplementationOnce(async () => {
-      expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBe(registry);
-      return { manager: null, error: "no index" };
-    });
-    runtime.resolveMemoryBackendConfig.mockImplementationOnce(() => {
-      expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBe(registry);
-      return { backend: "builtin" };
-    });
-    mocks.loadRuntimePluginRegistryHandle.mockReturnValue(registry);
+  it("loads only the selected memory.recall plugin into a non-activating handle", async () => {
+    const cfg = { plugins: { slots: { "memory.recall": "memory-lancedb" } } } as OpenClawConfig;
+    const { registry, runtime } = createRegistry("memory-lancedb");
+    loadRuntimePluginRegistryHandleMock.mockReturnValue(registry);
 
-    await expect(
-      getActiveMemorySearchManager({ cfg: memoryConfig, agentId: "main" }),
-    ).resolves.toEqual({ manager: null, error: "no index" });
-
-    expect(mocks.loadRuntimePluginRegistryHandle).toHaveBeenCalledWith({
-      requiredPluginIds: ["memory-core"],
-      loadOptions: {
-        activate: false,
-        config: memoryConfig,
-        onlyPluginIds: ["memory-core"],
-        workspaceDir: "/workspace/main",
-      },
+    await expect(getActiveMemorySearchManager({ cfg, agentId: "main" })).resolves.toEqual({
+      manager: null,
+      error: "no index",
     });
+    expect(resolveActiveMemoryBackendConfig({ cfg, agentId: "main" })).toEqual({
+      backend: "builtin",
+    });
+
+    expectMemoryRuntimeLoaded(cfg, ["memory-lancedb"]);
     expect(runtime.getMemorySearchManager).toHaveBeenCalledWith({
-      cfg: memoryConfig,
+      cfg,
       agentId: "main",
+      purpose: undefined,
     });
-    expect(resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "main" })).toEqual({
-      backend: "builtin",
-    });
+    expect(runtime.resolveMemoryBackendConfig).toHaveBeenCalledWith({ cfg, agentId: "main" });
   });
 
-  it("keys the single slot by the requesting agent workspace", () => {
-    const main = createRegistry();
-    const research = createRegistry();
-    mocks.loadRuntimePluginRegistryHandle
-      .mockReturnValueOnce(main.registry)
-      .mockReturnValueOnce(research.registry);
+  it("uses memory.recall when it conflicts with deprecated plugins.slots.memory", async () => {
+    const cfg = {
+      plugins: { slots: { memory: "memory-core", "memory.recall": "memory-lancedb" } },
+    } as OpenClawConfig;
+    const { registry } = createRegistry("memory-lancedb");
+    loadRuntimePluginRegistryHandleMock.mockReturnValue(registry);
 
-    expect(resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "main" })).toEqual({
-      backend: "builtin",
-    });
-    expect(resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "main" })).toEqual({
-      backend: "builtin",
-    });
-    expect(resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "research" })).toEqual({
+    expect(resolveActiveMemoryBackendConfig({ cfg, agentId: "main" })).toEqual({
       backend: "builtin",
     });
 
-    expect(mocks.resolveAgentWorkspaceDir).toHaveBeenNthCalledWith(1, memoryConfig, "main");
-    expect(mocks.resolveAgentWorkspaceDir).toHaveBeenLastCalledWith(memoryConfig, "research");
-    expect(mocks.loadRuntimePluginRegistryHandle).toHaveBeenCalledTimes(2);
+    expectMemoryRuntimeLoaded(cfg, ["memory-lancedb"]);
   });
 
-  it.each([
-    { plugins: { enabled: false } },
-    { plugins: { slots: { memory: "none" } } },
-    { plugins: { slots: { memory: "memory-core" }, deny: ["memory-core"] } },
-    {
-      plugins: {
-        slots: { memory: "memory-core" },
-        entries: { "memory-core": { enabled: false } },
+  it("uses agent-scoped memory.recall overrides and workspaces", async () => {
+    const cfg = {
+      plugins: { slots: { "memory.recall": "memory-core" } },
+      agents: {
+        list: [
+          { id: "main" },
+          { id: "research", plugins: { slots: { "memory.recall": "openclaw-honcho" } } },
+        ],
       },
-    },
-  ])("does not load a disabled memory selection", async (cfg) => {
-    await expect(
-      getActiveMemorySearchManager({ cfg: cfg as never, agentId: "main" }),
-    ).resolves.toEqual({ manager: null, error: "memory plugin unavailable" });
-    expect(mocks.loadRuntimePluginRegistryHandle).not.toHaveBeenCalled();
-  });
+    } as OpenClawConfig;
+    const { registry } = createRegistry("openclaw-honcho");
+    loadRuntimePluginRegistryHandleMock.mockReturnValue(registry);
 
-  it("prefers an already-registered runtime", () => {
-    const runtime = createRuntime();
-    mocks.getMemoryRuntime.mockReturnValue(runtime);
-
-    expect(resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "main" })).toEqual({
+    expect(resolveActiveMemoryBackendConfig({ cfg, agentId: "research" })).toEqual({
       backend: "builtin",
     });
-    expect(mocks.loadRuntimePluginRegistryHandle).not.toHaveBeenCalled();
+
+    expect(loadRuntimePluginRegistryHandleMock).toHaveBeenCalledWith({
+      requiredPluginIds: ["openclaw-honcho"],
+      loadOptions: {
+        config: cfg,
+        onlyPluginIds: ["openclaw-honcho"],
+        workspaceDir: "/workspace/research",
+      },
+    });
   });
 
-  it("closes managers through current and retired workspace handles without reloading", async () => {
-    const main = createRegistry();
-    const research = createRegistry();
-    for (const owner of [main, research]) {
-      owner.runtime.closeMemorySearchManager.mockImplementationOnce(async () => {
-        expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBe(owner.registry);
-      });
-      owner.runtime.closeAllMemorySearchManagers.mockImplementationOnce(async () => {
-        expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBe(owner.registry);
+  it("uses the default agent when callers omit an agent id", async () => {
+    const cfg = {
+      plugins: { slots: { "memory.recall": "memory-core" } },
+      agents: {
+        list: [{ id: "research", plugins: { slots: { "memory.recall": "openclaw-honcho" } } }],
+      },
+    } as OpenClawConfig;
+    const { registry, runtime } = createRegistry("openclaw-honcho");
+    resolveDefaultAgentIdMock.mockReturnValue("research");
+    loadRuntimePluginRegistryHandleMock.mockReturnValue(registry);
+
+    await getActiveMemorySearchManager({ cfg });
+
+    expect(resolveDefaultAgentIdMock).toHaveBeenCalledWith(cfg);
+    expect(runtime.getMemorySearchManager).toHaveBeenCalledWith({
+      cfg,
+      agentId: "research",
+      purpose: undefined,
+    });
+  });
+
+  it("does not load when the selected recall slot is disabled or blocked", async () => {
+    for (const cfg of [
+      { plugins: { slots: { "memory.recall": "none" } } },
+      { plugins: { enabled: false, slots: { "memory.recall": "memory-core" } } },
+      { plugins: { deny: ["memory-core"], slots: { "memory.recall": "memory-core" } } },
+      {
+        plugins: {
+          entries: { "memory-core": { enabled: false } },
+          slots: { "memory.recall": "memory-core" },
+        },
+      },
+    ] as OpenClawConfig[]) {
+      await expect(getActiveMemorySearchManager({ cfg, agentId: "main" })).resolves.toEqual({
+        manager: null,
+        error: "memory plugin unavailable",
       });
     }
-    mocks.loadRuntimePluginRegistryHandle
-      .mockReturnValueOnce(main.registry)
-      .mockReturnValueOnce(research.registry);
-    resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "main" });
-    resolveActiveMemoryBackendConfig({ cfg: memoryConfig, agentId: "research" });
-    mocks.loadRuntimePluginRegistryHandle.mockClear();
 
-    await closeActiveMemorySearchManager({ cfg: memoryConfig, agentId: "main" });
-    await closeActiveMemorySearchManagers(memoryConfig);
+    expect(getLoadedRuntimePluginRegistryMock).not.toHaveBeenCalled();
+    expect(loadRuntimePluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
 
-    for (const { runtime } of [main, research]) {
-      expect(runtime.closeMemorySearchManager).toHaveBeenCalledWith({
-        cfg: memoryConfig,
-        agentId: "main",
-      });
-      expect(runtime.closeAllMemorySearchManagers).toHaveBeenCalledTimes(1);
-    }
-    expect(mocks.loadRuntimePluginRegistryHandle).not.toHaveBeenCalled();
+  it("uses an already registered runtime for the selected plugin without loading", () => {
+    const cfg = { plugins: { slots: { "memory.recall": "memory-core" } } } as OpenClawConfig;
+    const runtime = createRuntime();
+    getMemoryRuntimeForPluginMock.mockReturnValue(runtime);
+
+    expect(resolveActiveMemoryBackendConfig({ cfg, agentId: "main" })).toEqual({
+      backend: "builtin",
+    });
+
+    expect(getLoadedRuntimePluginRegistryMock).not.toHaveBeenCalled();
+    expect(loadRuntimePluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
+
+  it("closes all registered memory runtimes once without reloading", async () => {
+    const sharedRuntime = createRuntime();
+    const agentRuntime = createRuntime();
+    getMemoryRuntimeMock.mockReturnValue(sharedRuntime);
+    listMemoryRuntimeRegistrationsMock.mockReturnValue([
+      { pluginId: "memory-core", runtime: sharedRuntime },
+      { pluginId: "openclaw-honcho", runtime: agentRuntime },
+      { pluginId: "memory-alias", runtime: agentRuntime },
+    ]);
+
+    await closeActiveMemorySearchManagers({} as OpenClawConfig);
+
+    expect(sharedRuntime.closeAllMemorySearchManagers).toHaveBeenCalledTimes(1);
+    expect(agentRuntime.closeAllMemorySearchManagers).toHaveBeenCalledTimes(1);
+    expect(loadRuntimePluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
+
+  it("delegates scoped cleanup to the selected loaded memory runtime", async () => {
+    const cfg = { plugins: { slots: { "memory.recall": "memory-core" } } } as OpenClawConfig;
+    const runtime = createRuntime();
+    getMemoryRuntimeForPluginMock.mockReturnValue(runtime);
+
+    await closeActiveMemorySearchManager({ cfg, agentId: "main" });
+
+    expect(runtime.closeMemorySearchManager).toHaveBeenCalledWith({ cfg, agentId: "main" });
+    expect(loadRuntimePluginRegistryHandleMock).not.toHaveBeenCalled();
   });
 });

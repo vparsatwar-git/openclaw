@@ -313,9 +313,9 @@ export async function startControlUiE2eServer(
     { controlUiLocaleModulesPlugin },
     {
       controlUiBrowserOnlySharedModuleAliases,
+      resolveControlUiTsconfigPathAliasesForVite,
       resolveExternalPackageAliasesForVite,
       resolveSourcePackageAliasesForVite,
-      resolveTsconfigPathAliasesForVite,
     },
   ] = await Promise.all([
     import("vite"),
@@ -347,9 +347,9 @@ export async function startControlUiE2eServer(
     resolve: {
       alias: [
         { find: "json5", replacement: json5EsmPath },
+        ...resolveControlUiTsconfigPathAliasesForVite(),
         ...resolveExternalPackageAliasesForVite(),
         ...resolveSourcePackageAliasesForVite(),
-        ...resolveTsconfigPathAliasesForVite(),
       ],
     },
     root: uiRoot,

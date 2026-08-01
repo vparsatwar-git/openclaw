@@ -549,6 +549,17 @@ describe("qa suite planning helpers", () => {
     ).toBe(true);
   });
 
+  it("isolates session-memory flow scenarios because they mutate shared memory state", () => {
+    expect(
+      scenarioRequiresIsolatedQaSuiteWorker(
+        makeQaSuiteTestScenario("session-memory-flow", { surface: "session-memory" }),
+      ),
+    ).toBe(true);
+    expect(scenarioRequiresIsolatedQaSuiteWorker(readQaScenarioById("memory-dreaming-sweep"))).toBe(
+      true,
+    );
+  });
+
   it("isolates Matrix reaction flows that require a fresh native canary", () => {
     const scenarioIds = [
       "matrix-reaction-notification",

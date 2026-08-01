@@ -27,6 +27,7 @@ import {
   resetGroundedShortTerm,
   resetDreamDiary,
   resolveConfiguredDreaming,
+  resolveConfiguredDreamingFromConfig,
   updateDreamingEnabled,
   type DreamingState,
 } from "./dreaming.ts";
@@ -318,6 +319,57 @@ class AgentMemoryPanel extends OpenClawLightDomElement {
     this.dreaming.dreamingStatusError = null;
   }
 
+  private async resetEnabledOverride(configured: ReturnType<typeof resolveConfiguredDreaming>) {
+    if (!configured.overridden || this.dreaming.dreamingModeSaving || this.toggleConfirmOpen) {
+      return;
+    }
+    this.dreaming.dreamingStatusError = null;
+    const scope = this.captureTaskScope();
+    const runtimeConfig = this.context.runtimeConfig;
+    if (!scope) {
+      return;
+    }
+    this.dreaming.dreamingModeSaving = true;
+    try {
+      const pluginId = resolveConfiguredDreamingFromConfig(
+        currentConfigObject(runtimeConfig.state),
+        { agentId: scope.state.selectedAgentId },
+      ).pluginId;
+      const updated = await runtimeConfig.patch({
+        raw: {
+          plugins: {
+            entries: {
+              [pluginId]: { config: { dreaming: { enabled: null } } },
+            },
+          },
+        },
+        note: "Dreaming settings reset to the plugin default.",
+      });
+      if (!this.isTaskScopeCurrent(scope) || this.context.runtimeConfig !== runtimeConfig) {
+        return;
+      }
+      if (!updated) {
+        this.dreaming.dreamingStatusError ??= t("dreaming.actions.updateFailed");
+        return;
+      }
+      await runtimeConfig.refresh();
+      if (!this.isTaskScopeCurrent(scope) || this.context.runtimeConfig !== runtimeConfig) {
+        return;
+      }
+      this.syncConfigSnapshot();
+      await this.runDreamingTask(loadDreamingStatus, scope);
+    } catch (error) {
+      if (this.isTaskScopeCurrent(scope) && this.context.runtimeConfig === runtimeConfig) {
+        this.dreaming.dreamingStatusError =
+          error instanceof Error ? error.message : t("dreaming.actions.updateFailed");
+      }
+    } finally {
+      if (this.isTaskScopeCurrent(scope)) {
+        this.dreaming.dreamingModeSaving = false;
+      }
+    }
+  }
+
   private async confirmToggle() {
     const enabled = this.pendingEnabled;
     if (enabled == null || this.toggleConfirmLoading) {
@@ -361,63 +413,6 @@ class AgentMemoryPanel extends OpenClawLightDomElement {
     }
   }
 
-  private async removeEnabledOverride(
-    scope: DreamingTaskScope,
-    runtimeConfig: ApplicationContext["runtimeConfig"],
-  ): Promise<boolean> {
-    const { pluginId } = resolveConfiguredDreaming(currentConfigObject(runtimeConfig.state));
-    this.dreaming.dreamingModeSaving = true;
-    try {
-      const saved = await runtimeConfig.patch({
-        raw: {
-          plugins: {
-            entries: {
-              [pluginId]: { config: { dreaming: { enabled: null } } },
-            },
-          },
-        },
-        note: "Dreaming settings reset to the plugin default.",
-      });
-      return saved;
-    } catch (error) {
-      if (this.isTaskScopeCurrent(scope) && this.context.runtimeConfig === runtimeConfig) {
-        this.dreaming.dreamingStatusError =
-          error instanceof Error ? error.message : t("dreaming.actions.updateFailed");
-      }
-      return false;
-    } finally {
-      if (this.isTaskScopeCurrent(scope)) {
-        this.dreaming.dreamingModeSaving = false;
-      }
-    }
-  }
-
-  private async resetEnabledOverride(configured: ReturnType<typeof resolveConfiguredDreaming>) {
-    if (!configured.overridden || this.dreaming.dreamingModeSaving || this.toggleConfirmOpen) {
-      return;
-    }
-    this.dreaming.dreamingStatusError = null;
-    const scope = this.captureTaskScope();
-    const runtimeConfig = this.context.runtimeConfig;
-    if (!scope) {
-      return;
-    }
-    const updated = await this.removeEnabledOverride(scope, runtimeConfig);
-    if (!this.isTaskScopeCurrent(scope) || this.context.runtimeConfig !== runtimeConfig) {
-      return;
-    }
-    if (!updated) {
-      this.dreaming.dreamingStatusError ??= t("dreaming.actions.updateFailed");
-      return;
-    }
-    await runtimeConfig.refresh();
-    if (!this.isTaskScopeCurrent(scope) || this.context.runtimeConfig !== runtimeConfig) {
-      return;
-    }
-    this.syncConfigSnapshot();
-    await this.runDreamingTask(loadDreamingStatus, scope);
-  }
-
   private async openWikiPage(lookup: string): Promise<WikiPagePreview | null> {
     const scope = this.captureTaskScope();
     const client = scope?.state.client;
@@ -457,7 +452,19 @@ class AgentMemoryPanel extends OpenClawLightDomElement {
   override render() {
     const dreaming = this.dreaming;
     const configState = this.context.runtimeConfig.state;
-    const configuredDreaming = resolveConfiguredDreaming(currentConfigObject(configState));
+    const selectedAgentId = dreaming.selectedAgentId ?? this.agentId;
+    const configObject = currentConfigObject(configState);
+    const configDreaming = resolveConfiguredDreamingFromConfig(configObject, {
+      agentId: selectedAgentId,
+    });
+    const runtimeDreaming = resolveConfiguredDreaming(dreaming, configObject);
+    const configuredDreaming = configDreaming.engineOff
+      ? configDreaming
+      : {
+          ...runtimeDreaming,
+          overridden: configDreaming.overridden,
+          engineOff: false,
+        };
     // The status RPC can complete after config switches the engine Off. Keep the
     // cached payload for a future refresh, but never present it as current runtime state.
     const dreamingStatus = configuredDreaming.engineOff ? null : dreaming.dreamingStatus;
@@ -470,7 +477,6 @@ class AgentMemoryPanel extends OpenClawLightDomElement {
       onReset: () => void this.resetEnabledOverride(configuredDreaming),
     });
     const refreshLoading = dreaming.dreamingStatusLoading || dreaming.dreamDiaryLoading;
-    const selectedAgentId = dreaming.selectedAgentId ?? this.agentId;
 
     return html`
       <section class="content-header content-header--page agent-memory-panel__header">

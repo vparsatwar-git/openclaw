@@ -100,7 +100,7 @@ function createContext() {
         enabled: true,
         allow: ["optional-demo", "message", "multi", "feishu"],
         load: { paths: ["/tmp/plugin.js"] },
-        slots: { memory: "none" },
+        slots: { "memory.recall": "none" },
       },
     },
     workspaceDir: "/tmp",
@@ -3085,7 +3085,7 @@ describe("resolvePluginTools optional tools", () => {
           "memory-core": { enabled: true },
           "memory-lancedb": { enabled: false },
         },
-        slots: { memory: "memory-core" },
+        slots: { "memory.recall": "memory-core" },
       },
     };
     installToolManifestSnapshots({
@@ -3143,7 +3143,7 @@ describe("resolvePluginTools optional tools", () => {
         entries: {
           "memory-core": { enabled: true },
         },
-        slots: { memory: "memory-core" },
+        slots: { "memory.recall": "memory-core" },
       },
     };
     installToolManifestSnapshot({
@@ -3206,7 +3206,7 @@ describe("resolvePluginTools optional tools", () => {
         entries: {
           "memory-core": { enabled: true },
         },
-        slots: { memory: "memory-core" },
+        slots: { "memory.recall": "memory-core" },
       },
     };
     installToolManifestSnapshot({

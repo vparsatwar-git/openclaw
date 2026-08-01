@@ -1,34 +1,24 @@
 // Runtime bridge for plugin-owned memory hooks and state.
-import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
-import { normalizePluginsConfig } from "./config-state.js";
-import { resolvePluginRegistryLoadCacheKey } from "./loader.js";
-import { getMemoryRuntime, resolveMemoryCapabilityRegistration } from "./memory-state.js";
-import type { PluginRegistry } from "./registry-types.js";
-import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
+import { getLoadedRuntimePluginRegistry } from "./active-runtime-registry.js";
+import {
+  getMemoryRuntime,
+  getMemoryRuntimeForPlugin,
+  listMemoryRuntimeRegistrations,
+} from "./memory-state.js";
 import { loadRuntimePluginRegistryHandle } from "./runtime/standalone-runtime-registry-loader.js";
-
-type MemoryRuntime = NonNullable<
-  PluginRegistry["memoryCapabilities"][number]["capability"]["runtime"]
->;
-type MemoryRuntimeOwner = { runtime: MemoryRuntime; registry?: PluginRegistry };
-let standaloneMemoryRegistrySlot:
-  | { key: string; registry: PluginRegistry; retiredRuntimes: Map<MemoryRuntime, PluginRegistry> }
-  | undefined;
+import { resolveSelectedMemoryRolePluginId } from "./slot-resolution.js";
 
 /** Resolves the configured memory slot to the single runtime plugin that may load memory. */
-function resolveMemoryRuntimePluginIds(config: OpenClawConfig): string[] {
-  const plugins = normalizePluginsConfig(config.plugins);
-  const memorySlot = plugins.slots.memory;
-  if (!plugins.enabled || typeof memorySlot !== "string" || memorySlot.trim().length === 0) {
-    return [];
-  }
-  const pluginId = memorySlot.trim();
-  if (plugins.deny.includes(pluginId) || plugins.entries[pluginId]?.enabled === false) {
-    return [];
-  }
-  return [pluginId];
+function resolveMemoryRuntimePluginIds(config: OpenClawConfig, agentId: string): string[] {
+  const pluginId = resolveSelectedMemoryRolePluginId({
+    cfg: config,
+    role: "recall",
+    agentId,
+  });
+  return pluginId ? [pluginId] : [];
 }
 
 function resolveMemoryRuntimeWorkspaceDir(
@@ -42,114 +32,86 @@ function resolveMemoryRuntimeWorkspaceDir(
   return resolveUserPath(dir);
 }
 
-function resolveMemoryRuntimeFromRegistry(registry: PluginRegistry) {
-  return resolveMemoryCapabilityRegistration(registry.memoryCapabilities)?.capability.runtime;
+function resolveEffectiveMemoryRuntimeAgentId(cfg: OpenClawConfig, agentId?: string): string {
+  return agentId ?? resolveDefaultAgentId(cfg);
 }
 
-function listCurrentMemoryRuntimeOwners(): MemoryRuntimeOwner[] {
-  const current = getMemoryRuntime();
-  const owners = new Map<MemoryRuntime, MemoryRuntimeOwner>();
-  for (const [runtime, registry] of standaloneMemoryRegistrySlot?.retiredRuntimes ?? []) {
-    owners.set(runtime, { runtime, registry });
+function ensureMemoryRuntime(cfg?: OpenClawConfig, agentId?: string) {
+  if (!cfg) {
+    return getMemoryRuntime();
   }
-  if (current) {
-    owners.set(current, { runtime: current });
-  }
-  if (standaloneMemoryRegistrySlot) {
-    const runtime = resolveMemoryRuntimeFromRegistry(standaloneMemoryRegistrySlot.registry);
-    if (runtime) {
-      owners.set(runtime, { runtime, registry: standaloneMemoryRegistrySlot.registry });
-    }
-  }
-  return [...owners.values()];
-}
-
-function withMemoryRuntimeOwner<T>(
-  owner: MemoryRuntimeOwner,
-  run: (runtime: MemoryRuntime) => T,
-): T {
-  return withPluginRuntimeRegistryScope(owner.registry, () => run(owner.runtime));
-}
-
-function ensureMemoryRuntime(params?: {
-  cfg: OpenClawConfig;
-  agentId: string;
-}): MemoryRuntimeOwner | undefined {
-  const current = getMemoryRuntime();
-  if (current || !params) {
-    return current ? { runtime: current } : undefined;
-  }
-  const onlyPluginIds = resolveMemoryRuntimePluginIds(params.cfg);
+  const effectiveAgentId = resolveEffectiveMemoryRuntimeAgentId(cfg, agentId);
+  const onlyPluginIds = resolveMemoryRuntimePluginIds(cfg, effectiveAgentId);
   if (onlyPluginIds.length === 0) {
     return undefined;
   }
-  const workspaceDir = resolveMemoryRuntimeWorkspaceDir(params.cfg, params.agentId);
-  const loadOptions = {
-    config: params.cfg,
-    onlyPluginIds,
-    workspaceDir,
-    activate: false as const,
-  };
-  const key = resolvePluginRegistryLoadCacheKey(loadOptions);
-  if (standaloneMemoryRegistrySlot?.key === key) {
-    const runtime = resolveMemoryRuntimeFromRegistry(standaloneMemoryRegistrySlot.registry);
-    return runtime ? { runtime, registry: standaloneMemoryRegistrySlot.registry } : undefined;
-  }
-  const registry = loadRuntimePluginRegistryHandle({
-    requiredPluginIds: onlyPluginIds,
-    loadOptions,
-  });
-  if (!registry) {
+  const selectedPluginId = onlyPluginIds[0];
+  if (!selectedPluginId) {
     return undefined;
   }
-  const runtime = resolveMemoryRuntimeFromRegistry(registry);
-  const previousSlot = standaloneMemoryRegistrySlot;
-  const retiredRuntimes = new Map(previousSlot?.retiredRuntimes);
-  const previousRuntime = previousSlot
-    ? resolveMemoryRuntimeFromRegistry(previousSlot.registry)
-    : undefined;
-  if (previousSlot && previousRuntime && previousRuntime !== runtime) {
-    retiredRuntimes.set(previousRuntime, previousSlot.registry);
+  const current = getMemoryRuntimeForPlugin(selectedPluginId);
+  if (current) {
+    return current;
   }
-  standaloneMemoryRegistrySlot = { key, registry, retiredRuntimes };
-  return runtime ? { runtime, registry } : undefined;
+  getLoadedRuntimePluginRegistry({ requiredPluginIds: onlyPluginIds });
+  const runtimeAfterActiveLoad = getMemoryRuntimeForPlugin(selectedPluginId);
+  if (runtimeAfterActiveLoad) {
+    return runtimeAfterActiveLoad;
+  }
+  const workspaceDir = resolveMemoryRuntimeWorkspaceDir(cfg, effectiveAgentId);
+  const registry = loadRuntimePluginRegistryHandle({
+    requiredPluginIds: onlyPluginIds,
+    loadOptions: {
+      config: cfg,
+      onlyPluginIds,
+      workspaceDir,
+    },
+  });
+  return registry?.memoryCapabilities.find(
+    (registration) => registration.pluginId === selectedPluginId,
+  )?.capability.runtime;
 }
 
 /** Returns the active plugin-backed memory search manager for an agent. */
 export async function getActiveMemorySearchManager(params: {
   cfg: OpenClawConfig;
-  agentId: string;
+  agentId?: string;
   purpose?: "default" | "status" | "cli";
 }) {
-  const owner = ensureMemoryRuntime(params);
-  if (!owner) {
+  const effectiveAgentId = resolveEffectiveMemoryRuntimeAgentId(params.cfg, params.agentId);
+  const runtime = ensureMemoryRuntime(params.cfg, effectiveAgentId);
+  if (!runtime) {
     return { manager: null, error: "memory plugin unavailable" };
   }
-  return await withMemoryRuntimeOwner(
-    owner,
-    async (runtime) => await runtime.getMemorySearchManager(params),
-  );
+  return await runtime.getMemorySearchManager({ ...params, agentId: effectiveAgentId });
 }
 
 /** Resolves current memory backend config without constructing a manager. */
-export function resolveActiveMemoryBackendConfig(params: { cfg: OpenClawConfig; agentId: string }) {
-  const owner = ensureMemoryRuntime(params);
-  return owner
-    ? withMemoryRuntimeOwner(owner, (runtime) => runtime.resolveMemoryBackendConfig(params))
-    : null;
+export function resolveActiveMemoryBackendConfig(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+}) {
+  const effectiveAgentId = resolveEffectiveMemoryRuntimeAgentId(params.cfg, params.agentId);
+  return (
+    ensureMemoryRuntime(params.cfg, effectiveAgentId)?.resolveMemoryBackendConfig({
+      ...params,
+      agentId: effectiveAgentId,
+    }) ?? null
+  );
 }
 
 /** Closes all active plugin-backed memory search managers. */
 export async function closeActiveMemorySearchManagers(cfg?: OpenClawConfig): Promise<void> {
   void cfg;
-  await Promise.all(
-    listCurrentMemoryRuntimeOwners().map((owner) =>
-      withMemoryRuntimeOwner(owner, async (runtime) => {
-        await runtime.closeAllMemorySearchManagers?.();
-      }),
-    ),
+  const runtimes = new Set(
+    [
+      getMemoryRuntime(),
+      ...listMemoryRuntimeRegistrations().map((registration) => registration.runtime),
+    ].filter((runtime) => typeof runtime?.closeAllMemorySearchManagers === "function"),
   );
-  standaloneMemoryRegistrySlot?.retiredRuntimes.clear();
+  for (const runtime of runtimes) {
+    await runtime?.closeAllMemorySearchManagers?.();
+  }
 }
 
 /** Closes the plugin-backed memory search manager for one agent. */
@@ -157,21 +119,7 @@ export async function closeActiveMemorySearchManager(params: {
   cfg: OpenClawConfig;
   agentId: string;
 }): Promise<void> {
-  await Promise.all(
-    listCurrentMemoryRuntimeOwners().map((owner) =>
-      withMemoryRuntimeOwner(owner, async (runtime) => {
-        await runtime.closeMemorySearchManager?.(params);
-      }),
-    ),
-  );
-}
-
-function resetStandaloneMemoryRegistrySlot(): void {
-  standaloneMemoryRegistrySlot = undefined;
-}
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.memoryRuntimeTestApi")] = {
-    resetStandaloneMemoryRegistrySlot,
-  };
+  const [selectedPluginId] = resolveMemoryRuntimePluginIds(params.cfg, params.agentId);
+  const runtime = selectedPluginId ? getMemoryRuntimeForPlugin(selectedPluginId) : undefined;
+  await runtime?.closeMemorySearchManager?.(params);
 }

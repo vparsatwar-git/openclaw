@@ -148,6 +148,53 @@ describe("harness runtime plugins", () => {
     });
   });
 
+  it("uses canonical memory.recall instead of deprecated plugins.slots.memory in load plans", () => {
+    const plan = resolveAgentRuntimePluginLoadPlan({
+      config: {
+        plugins: {
+          slots: { memory: "legacy-memory", "memory.recall": "memory-core" },
+        },
+      } as OpenClawConfig,
+      workspaceDir: "/tmp/workspace",
+      basePluginIds: ["telegram"],
+      selections: [{ provider: "openai", modelId: "gpt-5.5", runtime: "codex" }],
+    });
+
+    expect(plan.pluginIds).toEqual(["codex", "memory-core", "telegram"]);
+    expect(plan.pluginIds).not.toContain("legacy-memory");
+    expect(plan.config?.plugins?.allow).toEqual(["telegram", "memory-core", "codex"]);
+  });
+
+  it("includes agent-scoped memory role owners in harness load plans", () => {
+    const plan = resolveAgentRuntimePluginLoadPlan({
+      config: {
+        agents: {
+          list: [
+            {
+              id: "agent-a",
+              plugins: { slots: { "memory.capture": "memory-core" } },
+            },
+          ],
+        },
+        plugins: {
+          allow: ["codex", "memory-core"],
+          slots: { "memory.recall": "none" },
+          entries: { codex: { enabled: true }, "memory-core": { enabled: true } },
+        },
+      } as OpenClawConfig,
+      workspaceDir: "/tmp/workspace",
+      selections: [
+        { provider: "openai", modelId: "gpt-5.5", runtime: "codex", agentId: "agent-a" },
+      ],
+    });
+
+    expect(plan.pluginIds).toEqual(["codex", "memory-core"]);
+    expect(plan.config?.plugins?.entries).toMatchObject({
+      codex: { enabled: true },
+      "memory-core": { enabled: true },
+    });
+  });
+
   it("reports a manifest-owned harness as statically available", () => {
     expect(
       resolveAgentHarnessRuntimeAvailability({

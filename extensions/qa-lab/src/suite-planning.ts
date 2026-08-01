@@ -308,7 +308,7 @@ function scenarioRequiresIsolatedQaSuiteWorker(scenario: QaSeedScenario) {
     isQaMergePatchObject(scenario.gatewayConfigPatch) ||
     scenario.gatewayRuntime !== undefined ||
     (Array.isArray(scenario.plugins) && scenario.plugins.length > 0) ||
-    normalizeLowercaseStringOrEmpty(scenario.surface) === "memory" ||
+    normalizeLowercaseStringOrEmpty(scenario.surface) === "session-memory" ||
     scenario.execution.config?.ensureImageGeneration === true ||
     flowContainsImplicitIsolationCall(scenario.execution.flow)
   );

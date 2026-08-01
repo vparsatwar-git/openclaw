@@ -290,8 +290,9 @@ function resolveTsconfigPathAlias(key: string, target: string): ControlUiViteAli
 }
 
 function sourcePackageAlias(packageId: string, subpath?: string): ControlUiViteAlias {
+  const specifier = `@openclaw/${packageId}${subpath ? `/${subpath}` : ""}`;
   return {
-    find: `@openclaw/${packageId}${subpath ? `/${subpath}` : ""}`,
+    find: subpath ? specifier : new RegExp(`^${escapeRegExp(specifier)}$`, "u"),
     replacement: path.join(
       repoRoot,
       "packages",
@@ -325,14 +326,16 @@ export function resolveExternalPackageAliasesForVite(
 ): ControlUiViteAlias[] {
   const packageRoot = (specifier: string) =>
     path.dirname(resolvePackage(`${specifier}/package.json`));
+  const packageDistFile = (specifier: string, fileName: string) =>
+    path.join(packageRoot(specifier), "dist", fileName);
   return [
     {
       find: "@openclaw/libterminal/browser",
-      replacement: path.join(packageRoot("@openclaw/libterminal"), "dist/browser.js"),
+      replacement: packageDistFile("@openclaw/libterminal", "browser.js"),
     },
     {
       find: "@openclaw/uirouter",
-      replacement: path.join(packageRoot("@openclaw/uirouter"), "dist/index.js"),
+      replacement: packageDistFile("@openclaw/uirouter", "index.js"),
     },
   ];
 }
@@ -354,6 +357,12 @@ export function resolveTsconfigPathAliasesForVite(): ControlUiViteAlias[] {
     const alias = resolveTsconfigPathAlias(key, targets[0]);
     return alias ? [alias] : [];
   });
+}
+
+export function resolveControlUiTsconfigPathAliasesForVite(): ControlUiViteAlias[] {
+  return resolveTsconfigPathAliasesForVite().filter(
+    (alias) => !(alias.find instanceof RegExp && alias.replacement.endsWith("/extensions/$1")),
+  );
 }
 
 function normalizeViteImporterPath(importer: string): string {
@@ -443,9 +452,9 @@ export default function controlUiViteConfig(): UserConfig {
     resolve: {
       alias: [
         { find: "json5", replacement: json5EsmPath },
+        ...resolveControlUiTsconfigPathAliasesForVite(),
         ...resolveExternalPackageAliasesForVite(),
         ...resolveSourcePackageAliasesForVite(),
-        ...resolveTsconfigPathAliasesForVite(),
       ],
     },
     build: {

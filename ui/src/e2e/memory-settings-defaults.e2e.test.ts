@@ -106,7 +106,7 @@ describeControlUiE2e("Control UI Memory defaults mocked Gateway E2E", () => {
       agents: { defaults: { userTimezone: "Asia/Singapore" } },
       memory: { backend: "qmd" },
       plugins: {
-        slots: { memory: "memory-core" },
+        slots: { "memory.recall": "memory-core" },
         entries: {
           "memory-core": {
             config: {
@@ -157,7 +157,8 @@ describeControlUiE2e("Control UI Memory defaults mocked Gateway E2E", () => {
       await frequencyRow.getByRole("button", { name: "Reset to default" }).click();
 
       const saved = requestRaw(await gateway.waitForRequest("config.set"));
-      expect(saved).not.toHaveProperty("plugins.slots.memory");
+      const savedPlugins = saved.plugins as { slots?: Record<string, unknown> } | undefined;
+      expect(savedPlugins?.slots ?? {}).not.toHaveProperty("memory.recall");
       expect(saved).not.toHaveProperty("memory.backend");
       expect(saved).not.toHaveProperty("plugins.entries.memory-core.config.dreaming.frequency");
       expect(saved).toHaveProperty(

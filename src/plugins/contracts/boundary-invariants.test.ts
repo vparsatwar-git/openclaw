@@ -62,7 +62,8 @@ const BUNDLED_LIVE_CONFIG_HOOK_GUARDS = {
   ],
   "extensions/memory-core/src/dreaming.ts": [
     'params.reason === "runtime"',
-    "resolveMemoryDreamingPluginConfig(startupCfg)",
+    "const runtimeCfg =",
+    "cfg: runtimeCfg",
     "api.runtime.config?.current?.() ?? api.config",
   ],
   "extensions/memory-lancedb/index.ts": ["resolveLivePluginConfigObject(", '"memory-lancedb"'],
@@ -109,6 +110,10 @@ const BUNDLED_LIVE_CONFIG_PROVIDER_GUARDS = {
   ],
 } as const satisfies Record<string, readonly string[]>;
 const BUNDLED_STARTUP_GATED_HOOK_FORBIDDEN_SNIPPETS = {
+  "extensions/memory-core/src/dreaming.ts": [
+    "resolveMemoryDreamingPluginConfig(startupCfg)",
+    "resolveMemoryDreamingSelection(startupCfg)",
+  ],
   "extensions/memory-lancedb/index.ts": ["if (cfg.autoRecall)", "if (cfg.autoCapture)"],
 } as const satisfies Record<string, readonly string[]>;
 

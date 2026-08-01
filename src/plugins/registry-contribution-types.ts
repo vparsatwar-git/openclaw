@@ -12,6 +12,7 @@ import type {
   EmbeddingProviderIndexIdentity,
   EmbeddingProviderRuntime,
 } from "./embedding-provider-types.js";
+export type { RegisteredCompactionProvider } from "./compaction-provider.types.js";
 
 export type ContextEngineFactoryContext = {
   config?: OpenClawConfig;
@@ -26,29 +27,6 @@ export type ContextEngineRegistration = {
   factory: ContextEngineFactory;
   owner: string;
   lifecycle: ContextEngineRegistrationLifecycle;
-};
-
-type CompactionProviderSummarizationInstructions = {
-  identifierPolicy?: "strict" | "off" | "custom";
-  identifierInstructions?: string;
-};
-
-export interface CompactionProvider {
-  id: string;
-  label: string;
-  summarize(params: {
-    messages: unknown[];
-    signal?: AbortSignal;
-    compressionRatio?: number;
-    customInstructions?: string;
-    summarizationInstructions?: CompactionProviderSummarizationInstructions;
-    previousSummary?: string;
-  }): Promise<string>;
-}
-
-export type RegisteredCompactionProvider = {
-  provider: CompactionProvider;
-  ownerPluginId?: string;
 };
 
 export type MemoryEmbeddingBatchChunk = {
@@ -180,7 +158,7 @@ export type MemoryCorpusSearchResult = {
   updatedAt?: string;
 };
 
-type MemoryCorpusGetResult = {
+export type MemoryCorpusGetResult = {
   corpus: string;
   path: string;
   title?: string;
@@ -250,6 +228,7 @@ export type MemoryFlushPlan = {
 export type MemoryFlushPlanResolver = (params: {
   cfg?: OpenClawConfig;
   nowMs?: number;
+  agentId?: string;
 }) => MemoryFlushPlan | null;
 
 export type RegisteredMemorySearchManager = MemorySearchManager;
@@ -306,7 +285,10 @@ export type MemoryPluginPublicArtifact = {
 };
 
 export type MemoryPluginPublicArtifactsProvider = {
-  listArtifacts(params: { cfg: OpenClawConfig }): Promise<MemoryPluginPublicArtifact[]>;
+  listArtifacts(params: {
+    cfg: OpenClawConfig;
+    agentId?: string;
+  }): Promise<MemoryPluginPublicArtifact[]>;
 };
 
 export type MemoryPluginCapability = {
