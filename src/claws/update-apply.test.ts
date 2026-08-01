@@ -3,12 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ClawCronUpdateError } from "./cron-update.js";
+import type { buildClawAddPlan } from "./lifecycle.js";
 import {
   persistClawInstallRecord,
   readClawInstallRecord,
   type PersistedClawInstall,
 } from "./provenance.js";
-import type { ClawAddPlan, ClawManifest, ClawSourceIdentity } from "./types.js";
+import type {
+  ClawAddPlan,
+  ClawManifest,
+  ClawOpenClawProfile,
+  ClawSourceIdentity,
+} from "./types.js";
 import { applyClawUpdatePlan } from "./update-apply.js";
 import type { ClawUpdatePlan } from "./update-plan.js";
 
@@ -369,6 +375,7 @@ describe("applyClawUpdatePlan", () => {
           integrity: packageDetails.integrity,
           installId: undefined,
           riskWarning: undefined,
+          extension: undefined,
         }),
       )
       .digest("hex")}`;
@@ -445,6 +452,7 @@ describe("applyClawUpdatePlan", () => {
           integrity: resolved.integrity,
           installId: resolved.installId,
           riskWarning: resolved.warning,
+          extension: undefined,
         }),
       )
       .digest("hex")}`;
@@ -498,6 +506,153 @@ describe("applyClawUpdatePlan", () => {
     );
 
     expect(packagePreflight).toHaveBeenCalledOnce();
+    expect(applyPackage).toHaveBeenCalledOnce();
+  });
+
+  it("validates and applies profile extension package updates", async () => {
+    const packageRoot = tempDirs.make("openclaw-claw-extension-update-");
+    const targetSource = {
+      ...source,
+      packageRoot,
+      manifestPath: join(packageRoot, "openclaw.claw.json"),
+    };
+    const extension = {
+      id: "github-tools",
+      kind: "plugin" as const,
+      format: "claude" as const,
+      source: "clawhub" as const,
+      ref: "github",
+      version: "2.0.0",
+    };
+    const extensionProvenance = {
+      id: extension.id,
+      format: extension.format,
+      detectedFormat: "claude" as const,
+      mapped: ["commands", "skills"],
+      unavailable: ["agents"],
+      adapterIdentity: "openclaw/current",
+    };
+    const targetPackage = {
+      kind: extension.kind,
+      source: extension.source,
+      ref: extension.ref,
+      version: extension.version,
+    };
+    const packageDetails = {
+      ...targetPackage,
+      integrity: `sha256:${"a".repeat(64)}`,
+      installId: "github",
+      ownerAction: "reuse" as const,
+      extension: extensionProvenance,
+    };
+    const desiredDigest = `sha256:${createHash("sha256")
+      .update(
+        stableStringify({
+          package: targetPackage,
+          integrity: packageDetails.integrity,
+          installId: packageDetails.installId,
+          riskWarning: undefined,
+          extension: extensionProvenance,
+        }),
+      )
+      .digest("hex")}`;
+    const updatePlan = plan([
+      {
+        kind: "package",
+        id: "plugin:github",
+        action: "change",
+        target: "clawhub:github@2.0.0",
+        blocked: false,
+        reason: "target profile changes the extension package",
+        desiredDigest,
+      },
+    ]);
+    const targetManifest: ClawManifest = {
+      ...manifest,
+      schemaVersion: 1,
+      packages: [],
+    };
+    const targetOpenClawProfile: ClawOpenClawProfile = {
+      schemaVersion: 1,
+      agent: {},
+      extensions: [extension],
+    };
+    const targetAddPlan: ClawAddPlan = {
+      ...addPlan,
+      manifestSchemaVersion: 1,
+      actions: [
+        {
+          kind: "package",
+          id: "plugin:github",
+          action: "install",
+          target: "clawhub:github@2.0.0",
+          details: packageDetails,
+          blocked: false,
+        },
+      ],
+    };
+    const conflictPreflight = {
+      ok: false as const,
+      code: "plugin_version_conflict",
+      message: "The Claw owns the installed previous version.",
+      installedVersion: "1.0.0",
+      integrity: packageDetails.integrity,
+      installId: packageDetails.installId,
+      detectedFormat: extensionProvenance.detectedFormat,
+      mapped: extensionProvenance.mapped,
+      unavailable: extensionProvenance.unavailable,
+      adapterIdentity: extensionProvenance.adapterIdentity,
+    };
+    const buildAddPlan = vi.fn(async (params: Parameters<typeof buildClawAddPlan>[0]) => {
+      const preflight = await params.context.packagePreflight?.(
+        targetPackage,
+        addPlan.agent.workspace,
+      );
+      expect(preflight).toMatchObject({
+        ok: true,
+        action: "install",
+        integrity: packageDetails.integrity,
+        installId: packageDetails.installId,
+        detectedFormat: extensionProvenance.detectedFormat,
+        mapped: extensionProvenance.mapped,
+        unavailable: extensionProvenance.unavailable,
+        adapterIdentity: extensionProvenance.adapterIdentity,
+      });
+      return targetAddPlan;
+    });
+    const applyPackage = vi.fn(async () => ({
+      appliedIds: ["plugin:github"],
+      rollback: vi.fn(async () => undefined),
+    }));
+
+    await applyClawUpdatePlan(
+      updatePlan,
+      { targetManifest, targetOpenClawProfile, targetSource },
+      {
+        config: {},
+        ...consent(updatePlan),
+        rebuildPlan: vi.fn(async () => updatePlan),
+        buildAddPlan,
+        packagePreflight: vi.fn(async () => conflictPreflight),
+        readInstall: vi.fn(() => install),
+        persistInstall: vi.fn(() => ({ ...install, claw: source })),
+        applyWorkspace: vi.fn(async () => ({
+          appliedPaths: [],
+          rollback: vi.fn(async () => undefined),
+        })),
+        applyMcp: vi.fn(async () => ({
+          appliedNames: [],
+          rollback: vi.fn(async () => undefined),
+        })),
+        applyCron: vi.fn(async () => ({
+          appliedIds: [],
+          rollback: vi.fn(async () => undefined),
+        })),
+        applyPackage,
+      },
+    );
+
+    expect(buildAddPlan).toHaveBeenCalledOnce();
     expect(applyPackage).toHaveBeenCalledOnce();
   });
 
