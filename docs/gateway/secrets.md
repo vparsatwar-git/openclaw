@@ -212,7 +212,7 @@ Define providers under `secrets.providers`:
 
 <Accordion title="Exec provider">
 - Runs the configured absolute binary path directly, no shell.
-- `command` must be a regular file, not a symlink, owned by the current user with closed permissions. Homebrew shims are symlinks and are rejected — point `command` at the real target path instead (for example `readlink -f /opt/homebrew/bin/vault`), and pair it with `trustedDirs` (for example `["/opt/homebrew"]`) so only package-manager paths qualify.
+- `command` must be a regular file, not a symlink, owned by the current user with closed permissions. Homebrew shims are symlinks and are rejected — point `command` at the real target path instead. Resolve it portably with `python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' /opt/homebrew/bin/vault` (works on macOS and Linux; re-resolve after each `brew upgrade`), and pair it with `trustedDirs` (for example `["/opt/homebrew"]`) so only package-manager paths qualify.
 - Supports `timeoutMs` (default 5000), `noOutputTimeoutMs` (default equals `timeoutMs`), `maxOutputBytes` (default 1 MiB), `env`/`passEnv` allowlist, and `trustedDirs`.
 - `jsonOnly` defaults to `true`. With `jsonOnly: false` and a single requested id, plain non-JSON stdout is accepted as that id's value.
 - Windows fail-closed: if ACL verification is unavailable for the command path, resolution fails.
@@ -376,7 +376,7 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
         providers: {
           vault_openai: {
             source: "exec",
-            command: "<vault-real-path>", // from `readlink -f /opt/homebrew/bin/vault`; must be a regular file, not a symlink
+            command: "<vault-real-path>", // resolve with the portable realpath command above; must be a regular file, not a symlink
             trustedDirs: ["/opt/homebrew"],
             args: ["kv", "get", "-field=OPENAI_API_KEY", "secret/openclaw"],
             passEnv: ["VAULT_ADDR", "VAULT_TOKEN"],
@@ -483,7 +483,7 @@ For a dedicated 1Password guide covering service accounts, the bundled agent ski
         providers: {
           sops_openai: {
             source: "exec",
-            command: "<sops-real-path>", // from `readlink -f /opt/homebrew/bin/sops`; must be a regular file, not a symlink
+            command: "<sops-real-path>", // resolve with the portable realpath command above; must be a regular file, not a symlink
             trustedDirs: ["/opt/homebrew"],
             args: ["-d", "--extract", '["providers"]["openai"]["apiKey"]', "/path/to/secrets.enc.json"],
             passEnv: ["SOPS_AGE_KEY_FILE"],
