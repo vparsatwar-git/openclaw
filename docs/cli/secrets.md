@@ -117,7 +117,7 @@ Notes:
 
 ### Exec provider safety
 
-Homebrew installs often expose symlinked binaries under `/opt/homebrew/bin/*`. Set `allowSymlinkCommand: true` only when needed for trusted package-manager paths, paired with `trustedDirs` (for example `["/opt/homebrew"]`). On Windows, if ACL verification is unavailable for a provider path, OpenClaw fails closed; for trusted paths only, set `allowInsecurePath: true` on that provider to bypass the path security check.
+Homebrew installs often expose symlinked binaries under `/opt/homebrew/bin/*`. Symlinked command paths are rejected — point `command` at the regular target file instead (for example `readlink -f /opt/homebrew/bin/vault`), paired with `trustedDirs` (for example `["/opt/homebrew"]`) so only package-manager paths qualify. On Windows, if ACL verification is unavailable for a provider path, OpenClaw fails closed.
 
 ## Apply a saved plan
 

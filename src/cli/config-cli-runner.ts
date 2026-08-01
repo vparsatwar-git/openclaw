@@ -38,6 +38,7 @@ import {
   collectDryRunResolvabilityErrors,
   collectDryRunSchemaErrors,
   collectDryRunStaticErrorsForSkippedExecRefs,
+  collectManualExecProviderCommandPathErrors,
   collectPluginIntegrationProviderErrors,
   dedupeDryRunErrors,
   formatDryRunFailureMessage,
@@ -366,6 +367,12 @@ export async function runConfigOperations(params: {
       errors.push(...policyIssueLines.map((message) => ({ kind: "schema" as const, message })));
     }
     errors.push(...pluginIntegrationErrors);
+    errors.push(
+      ...(await collectManualExecProviderCommandPathErrors({
+        config: nextConfig,
+        operations,
+      })),
+    );
     if (requiresFullSchemaValidation) {
       errors.push(...collectDryRunSchemaErrors(nextConfig));
     }
@@ -447,6 +454,18 @@ export async function runConfigOperations(params: {
       [
         "Config validation failed: plugin-managed SecretRef provider integration is invalid.",
         ...pluginIntegrationErrors.map((error) => `- ${error.message}`),
+      ].join("\n"),
+    );
+  }
+  const execProviderCommandPathErrors = await collectManualExecProviderCommandPathErrors({
+    config: nextConfig,
+    operations,
+  });
+  if (execProviderCommandPathErrors.length > 0) {
+    throw new Error(
+      [
+        "Config validation failed: exec SecretRef provider command path is unsafe.",
+        ...execProviderCommandPathErrors.map((error) => `- ${error.message}`),
       ].join("\n"),
     );
   }

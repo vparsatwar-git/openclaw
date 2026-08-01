@@ -34,7 +34,6 @@ export type ConfigSetOptions = {
   providerPassEnv?: string[];
   providerTrustedDir?: string[];
   providerAllowInsecurePath?: boolean;
-  providerAllowSymlinkCommand?: boolean;
   batchJson?: string;
   batchFile?: string;
 };
@@ -98,8 +97,7 @@ export function hasProviderBuilderOptions(opts: ConfigSetOptions): boolean {
     opts.providerEnv?.length ||
     opts.providerPassEnv?.length ||
     opts.providerTrustedDir?.length ||
-    opts.providerAllowInsecurePath ||
-    opts.providerAllowSymlinkCommand,
+    opts.providerAllowInsecurePath,
   );
 }
 

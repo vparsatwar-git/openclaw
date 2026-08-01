@@ -14,6 +14,7 @@ import {
 import { validateConfigObjectRawWithPlugins } from "../config/validation.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { type RuntimeEnv, defaultRuntime, writeRuntimeJson } from "../runtime.js";
+import { assertSecureExecCommandPath } from "../secrets/exec-provider-path-validation.js";
 import {
   isPluginIntegrationSecretProviderConfig,
   resolveSecretProviderIntegrationConfig,
@@ -291,6 +292,63 @@ export function collectPluginIntegrationProviderErrors(params: {
     });
     if (!resolved.ok) {
       errors.push({ kind: "schema", message: `secrets.providers.${alias}: ${resolved.reason}` });
+    }
+  }
+  return errors;
+}
+
+/**
+ * Runs the non-executing exec-provider command-path trust checks (the same
+ * rules startup activation applies) over the providers a write touches. A
+ * candidate that passes here is structurally equivalent to what cold start
+ * will accept, closing the validate/write/startup mismatch (see #117051).
+ */
+export async function collectManualExecProviderCommandPathErrors(params: {
+  config: OpenClawConfig;
+  operations: ConfigSetOperation[];
+  validateAllProviders?: boolean;
+}): Promise<ConfigSetDryRunError[]> {
+  const providers = params.config.secrets?.providers ?? {};
+  let validateAllProviders = params.validateAllProviders === true;
+  const touchedProviderAliases = new Set<string>();
+  for (const operation of params.operations) {
+    if (operation.touchedProviderAlias) {
+      touchedProviderAliases.add(operation.touchedProviderAlias);
+    }
+    if (operation.assignedRef) {
+      touchedProviderAliases.add(operation.assignedRef.provider);
+    }
+    for (const ref of collectSecretRefsFromUnknown(operation.value)) {
+      touchedProviderAliases.add(ref.provider);
+    }
+    validateAllProviders ||= touchesSecretProviderCollection(operation.setPath);
+  }
+  if (!validateAllProviders && touchedProviderAliases.size === 0) {
+    return [];
+  }
+
+  const errors: ConfigSetDryRunError[] = [];
+  for (const [alias, provider] of Object.entries(providers)) {
+    if (!validateAllProviders && !touchedProviderAliases.has(alias)) {
+      continue;
+    }
+    if (isPluginIntegrationSecretProviderConfig(provider)) {
+      continue;
+    }
+    if (!("command" in provider)) {
+      continue;
+    }
+    try {
+      await assertSecureExecCommandPath({
+        command: provider.command,
+        label: `secrets.providers.${alias}.command`,
+        trustedDirs: provider.trustedDirs,
+      });
+    } catch (err) {
+      errors.push({
+        kind: "schema",
+        message: `secrets.providers.${alias}: ${String(err)}`,
+      });
     }
   }
   return errors;

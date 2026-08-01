@@ -255,7 +255,6 @@ function buildProviderFromBuilder(opts: ConfigSetOptions): SecretProviderConfig 
         ? { trustedDirs: normalizeStringEntries(opts.providerTrustedDir) }
         : {}),
       ...(opts.providerAllowInsecurePath ? { allowInsecurePath: true } : {}),
-      ...(opts.providerAllowSymlinkCommand ? { allowSymlinkCommand: true } : {}),
     };
   }
 
