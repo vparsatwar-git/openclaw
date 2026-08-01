@@ -45,14 +45,17 @@ export function isTelegramEmptyContentError(err: unknown): boolean {
 }
 
 function getTelegramPlainFallbackTrigger(err: unknown): TelegramPlainFallbackTrigger | undefined {
-  if (isTelegramRichEntityInvalidError(err)) {
-    return "rich-entity-invalid";
-  }
-  if (RICH_CONTENT_REQUIRED_RE.test(formatErrorMessage(err))) {
+  const message = formatErrorMessage(err);
+  if (RICH_CONTENT_REQUIRED_RE.test(message)) {
     return "rich-content-required";
   }
-  if (RICH_STRUCTURE_INVALID_RE.test(formatErrorMessage(err))) {
+  // Structural rejections are also covered by the broad
+  // RICH_MESSAGE_*_INVALID entity matcher, so classify them first.
+  if (RICH_STRUCTURE_INVALID_RE.test(message)) {
     return "rich-structure-invalid";
+  }
+  if (isTelegramRichEntityInvalidError(err)) {
+    return "rich-entity-invalid";
   }
   if (isTelegramHtmlParseError(err)) {
     return "html-parse";

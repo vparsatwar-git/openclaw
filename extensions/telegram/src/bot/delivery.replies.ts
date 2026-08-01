@@ -181,11 +181,12 @@ function filterEmptyTelegramTextChunks<
 >(chunks: readonly T[]): T[] {
   // Telegram rejects whitespace-only text payloads; drop them before sendMessage so
   // hook-mutated or model-emitted empty replies become a no-op instead of a 400.
-  // Rich chunks gate on the rich payload: valid rich content (media/divider HTML)
-  // can have an empty plain projection and must still send.
+  // Rich chunks with wire content must send even when their plain projection is
+  // empty. Conversely, a locally empty rich payload must retain a non-empty plain
+  // projection so sendTelegramText can deliver its existing fallback path.
   return chunks.filter((chunk) =>
     chunk.richMessage
-      ? !isEmptyTelegramRichMessage(chunk.richMessage)
+      ? !isEmptyTelegramRichMessage(chunk.richMessage) || chunk.text.trim().length > 0
       : chunk.text.trim().length > 0,
   );
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildTelegramPlainFallbackPlan,
   isTelegramEmptyContentError,
@@ -40,6 +40,22 @@ describe("buildTelegramPlainFallbackPlan", () => {
     "Bad Request: RICH_MESSAGE_TABLE_COLS_TOO_MANY",
   ])("degrades structural rejection %s to plain text", (message) => {
     expect(planFor(message)?.chunks).toEqual(["fallback body"]);
+  });
+
+  it("reports structural rejections with the structural fallback trigger", () => {
+    const warn = vi.fn();
+
+    const plan = buildTelegramPlainFallbackPlan({
+      plainText: "fallback body",
+      err: new Error("Bad Request: RICH_MESSAGE_DEPTH_INVALID"),
+      context: "test",
+      warn,
+    });
+
+    expect(plan?.chunks).toEqual(["fallback body"]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("rich-degrade=plain-fallback:rich-structure-invalid"),
+    );
   });
 
   it("degrades wire-shape parse rejections to plain text", () => {

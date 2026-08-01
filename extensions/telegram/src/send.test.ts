@@ -1272,6 +1272,33 @@ describe("sendMessageTelegram", () => {
     expect(result).toEqual({ messageId: "55", chatId: "123" });
   });
 
+  it("delivers a visible plain fallback when a durable rich chunk renders empty", async () => {
+    const richMessageModule = await import("./rich-message.js");
+    const splitSpy = vi
+      .spyOn(richMessageModule, "splitTelegramRichMessageTextChunks")
+      .mockReturnValueOnce([
+        {
+          richMessage: { blocks: [] },
+          plainText: "visible fallback",
+          degradationReasons: [],
+        },
+      ]);
+    botApi.sendMessage.mockResolvedValueOnce({ message_id: 56, chat: { id: "123" } });
+
+    try {
+      const result = await sendMessageTelegram("123", "source markdown", {
+        cfg: { channels: { telegram: { richMessages: true } } },
+        token: "tok",
+      });
+
+      expect(botRawApi.sendRichMessage).not.toHaveBeenCalled();
+      expect(botApi.sendMessage).toHaveBeenCalledWith("123", "visible fallback");
+      expect(result).toEqual({ messageId: "56", chatId: "123" });
+    } finally {
+      splitSpy.mockRestore();
+    }
+  });
+
   it("skips plain chunks Telegram rejects as empty instead of failing the send", async () => {
     // Parity with the reply funnel: a render-to-empty chunk records no
     // delivery instead of surfacing a phantom outbound failure.

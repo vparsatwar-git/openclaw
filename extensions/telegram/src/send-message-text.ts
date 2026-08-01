@@ -491,9 +491,30 @@ export function createTelegramTextSender(config: {
           | TelegramRichMessageContextParams
           | undefined;
         if (isEmptyTelegramRichMessage(chunk.richMessage)) {
-          // Gate on the rich payload only: valid rich content (media/divider HTML)
-          // can have an empty plain projection and must still send.
-          sendLogger.warn("telegram richMessage chunk rendered empty; skipping");
+          if (!chunk.plainText.trim()) {
+            sendLogger.warn(
+              "telegram richMessage chunk and its plain fallback rendered empty; skipping",
+            );
+            continue;
+          }
+          sendLogger.warn("telegram richMessage chunk rendered empty; sending its plain fallback");
+          const plannedFinalAttempt = index === chunks.length - 1;
+          const fallbackParams = buildTextParams(
+            index,
+            chunks.length,
+            plannedFinalAttempt,
+            options.replyToAlreadyUsed === true,
+          );
+          const plainResult = await sendTelegramTextChunk(
+            { plainText: chunk.plainText },
+            fallbackParams,
+          );
+          await delivery.record({
+            result: plainResult.result,
+            acceptedParams: plainResult.acceptedParams,
+            plainText: chunk.plainText,
+            attemptedWithKeyboard: plannedFinalAttempt && Boolean(replyMarkup),
+          });
           continue;
         }
         try {

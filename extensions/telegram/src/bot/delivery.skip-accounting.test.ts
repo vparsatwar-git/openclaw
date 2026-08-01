@@ -152,6 +152,40 @@ describe("deliverReplies skipped-send accounting", () => {
     expect(sentEventAt(1)?.messageId).toBeUndefined();
   });
 
+  it("retains a visible plain fallback when a rich reply chunk renders empty", async () => {
+    const richMessageModule = await import("../rich-message.js");
+    const splitSpy = vi
+      .spyOn(richMessageModule, "splitTelegramRichMessageTextChunks")
+      .mockReturnValueOnce([
+        {
+          richMessage: { blocks: [] },
+          plainText: "visible fallback",
+          degradationReasons: [],
+        },
+      ]);
+    sendTelegramText.mockResolvedValueOnce(101);
+
+    try {
+      const result = await deliverReplies({
+        ...baseDeliveryParams,
+        replies: [{ text: "source markdown" }],
+        runtime: createRuntime(),
+        bot: { api: {} } as unknown as Bot,
+        richMessages: true,
+      });
+
+      expect(sendTelegramText).toHaveBeenCalledTimes(1);
+      expect(sendTelegramText.mock.calls[0]?.[2]).toBe("visible fallback");
+      expect(sendTelegramText.mock.calls[0]?.[4]).toMatchObject({
+        plainText: "visible fallback",
+        richMessage: { blocks: [] },
+      });
+      expect(result).toEqual({ delivered: true });
+    } finally {
+      splitSpy.mockRestore();
+    }
+  });
+
   it("does not mirror caption text when the caption-too-long fallback send skips", async () => {
     // Voice delivered, caption text skipped: the transcript must not record
     // reply.text as delivered content alongside the voice message.
