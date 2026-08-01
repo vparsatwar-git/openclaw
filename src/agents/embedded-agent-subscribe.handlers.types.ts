@@ -104,6 +104,13 @@ export type EmbeddedAgentSubscribeState = {
   deltaBuffer: string;
   /** Scanner state shares deltaBuffer's lifecycle so each provider byte is parsed once. */
   thinkingTagStream: ThinkingTagStreamState;
+  /**
+   * True while the buffered stream text belongs to an explicit commentary
+   * item. Commentary is intentionally excluded from reply/assistant buffers
+   * by the normal stream path, so the timeout flush must skip it too
+   * (see PR #116253 P1: Keep commentary out of timeout-flushed assistant text).
+   */
+  deltaBufferIsCommentary: boolean;
   blockBuffer: string;
   blockState: {
     thinking: boolean;
