@@ -3,7 +3,11 @@ import { isNonTerminalAgentRunStatus } from "../../../../src/shared/agent-run-st
 import { GatewayRequestError } from "../../api/gateway.ts";
 import { setLastActiveSessionKey } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatQueueItem,
+  ChatTranscriptRevision,
+} from "../../lib/chat/chat-types.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/index.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
@@ -277,8 +281,8 @@ export async function sendQueuedChatMessage(
           runId,
           sessionKey,
           agentId: prepared.agentId,
-          ...(opts?.expectedLeafEntryId !== undefined
-            ? { expectedLeafEntryId: opts.expectedLeafEntryId }
+          ...(prepared.transcriptRevision
+            ? { transcriptRevision: prepared.transcriptRevision }
             : {}),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
         });
@@ -576,7 +580,7 @@ export async function sendChatMessageNow(
     restoreDraft?: boolean;
     attachments?: ChatAttachment[];
     previousAttachments?: ChatAttachment[];
-    expectedLeafEntryId?: string | null;
+    transcriptRevision?: ChatTranscriptRevision;
     restoreAttachments?: boolean;
     refreshSessions?: boolean;
     routingSessionKey?: string;
@@ -594,6 +598,7 @@ export async function sendChatMessageNow(
           opts?.refreshSessions,
           opts?.submittedAtMs,
           reconnectSafeQueuedSendState(host),
+          opts?.transcriptRevision ? { transcriptRevision: opts.transcriptRevision } : undefined,
         );
   if (!queued) {
     return "failed";
@@ -616,9 +621,6 @@ export async function sendChatMessageNow(
       {
         previousDraft: opts?.previousDraft,
         previousAttachments: opts?.previousAttachments,
-        ...(opts?.expectedLeafEntryId !== undefined
-          ? { expectedLeafEntryId: opts.expectedLeafEntryId }
-          : {}),
         routingSessionKey: opts?.routingSessionKey ?? queuedSessionKey,
         storageMode,
       },
@@ -640,9 +642,6 @@ export async function sendChatMessageNow(
       {
         previousDraft: opts?.previousDraft,
         previousAttachments: opts?.previousAttachments,
-        ...(opts?.expectedLeafEntryId !== undefined
-          ? { expectedLeafEntryId: opts.expectedLeafEntryId }
-          : {}),
         routingSessionKey: opts?.routingSessionKey ?? queuedSessionKey,
       },
     );
