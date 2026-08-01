@@ -29,6 +29,17 @@ type ClawAgent = {
   };
 };
 
+export type ClawExtensionFormat = "openclaw" | "claude" | "codex" | "cursor";
+
+export type ClawOpenClawExtension = {
+  id: string;
+  kind: "plugin";
+  format: ClawExtensionFormat;
+  source: "clawhub";
+  ref: string;
+  version: string;
+};
+
 export type ClawOpenClawProfile = {
   schemaVersion: 1;
   agent: {
@@ -73,6 +84,7 @@ export type ClawOpenClawProfile = {
       maxMs?: number;
     };
   };
+  extensions?: ClawOpenClawExtension[];
 };
 
 export const CLAW_BOOTSTRAP_FILE_NAMES = [
@@ -102,7 +114,40 @@ export type ClawPackage = {
   version: string;
 };
 
-export type ResolvedClawPackage = ClawPackage & { integrity: string };
+export type ClawAppliedExtension = {
+  id: string;
+  format: ClawExtensionFormat;
+  detectedFormat: ClawExtensionFormat;
+  mapped: string[];
+  unavailable: string[];
+  adapterIdentity: string;
+};
+
+export type ResolvedClawPackage = ClawPackage & {
+  integrity: string;
+  extension?: ClawAppliedExtension;
+};
+
+export type ClawPackagePreflightResult = {
+  ok: boolean;
+  action?: "install" | "reuse";
+  integrity?: string;
+  installId?: string;
+  warning?: string;
+  installedVersion?: string;
+  code?: string;
+  message?: string;
+  requirements?: ClawLocalPrerequisite[];
+  detectedFormat?: ClawExtensionFormat;
+  mapped?: string[];
+  unavailable?: string[];
+  adapterIdentity?: string;
+};
+
+export type ClawPackagePreflight = (
+  pkg: ClawPackage,
+  workspace: string,
+) => Promise<ClawPackagePreflightResult>;
 
 type ClawMcpServerCommon = {
   toolFilter?: {
@@ -171,8 +216,16 @@ export type ClawWorkspaceSourceSnapshot = {
   digest: string;
 };
 
+export type ClawSourceFileSnapshot = {
+  byteLength: number;
+  digest: string;
+};
+
 type ClawSourceSnapshot = {
+  manifest: ClawSourceFileSnapshot;
+  openClawProfile?: ClawSourceFileSnapshot;
   workspaceSources: ClawWorkspaceSourceSnapshot[];
+  packageBootstrap?: ClawWorkspaceSourceSnapshot;
 };
 
 export type ClawReadResult =
@@ -180,6 +233,7 @@ export type ClawReadResult =
       ok: true;
       manifest: ClawManifest;
       clawMarkdownBody?: Buffer;
+      packageBootstrap?: ClawWorkspaceSourceSnapshot;
       openClawProfile?: ClawOpenClawProfile;
       source: ClawSourceIdentity;
       snapshot: ClawSourceSnapshot;
@@ -191,7 +245,7 @@ export type ClawReadResult =
     };
 
 export type ClawAddPlanAction = {
-  kind: "agent" | "workspace" | "workspaceFile" | "package" | "mcpServer" | "cronJob";
+  kind: "agent" | "workspace" | "bootstrap" | "workspaceFile" | "package" | "mcpServer" | "cronJob";
   id: string;
   action: "create" | "write" | "install" | "configure" | "schedule";
   target: string;
@@ -201,6 +255,17 @@ export type ClawAddPlanAction = {
   details?: Record<string, unknown>;
   blocked: boolean;
   reason?: string;
+};
+
+export type ClawExtensionPlan = ClawOpenClawExtension & {
+  detectedFormat?: ClawExtensionFormat;
+  integrity?: string;
+  installId?: string;
+  ownerAction?: "install" | "reuse";
+  mapped: string[];
+  unavailable: string[];
+  adapterIdentity?: string;
+  blocked: boolean;
 };
 
 export type ClawAddCapabilityChange = {
@@ -256,6 +321,7 @@ export type ClawAddPlan = {
     ready: boolean;
     requirements: ClawLocalPrerequisite[];
   };
+  extensions?: ClawExtensionPlan[];
   blockers: ClawDiagnostic[];
   diagnostics: ClawDiagnostic[];
 };

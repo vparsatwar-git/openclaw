@@ -345,6 +345,10 @@ describe("claws cli", () => {
     const claws = program.commands.find((command) => command.name() === "claws");
 
     expect(claws?.commands.map((command) => command.name())).toEqual([
+      "create",
+      "validate",
+      "dev",
+      "build",
       "inspect",
       "add",
       "status",
@@ -499,7 +503,6 @@ describe("claws cli", () => {
       JSON.stringify({
         schemaVersion: 1,
         agent: { id: "demo-agent" },
-        metadata: { "openclaw.config": "profiles/openclaw.yml" },
         mcpServers: {
           docs: {
             command: "node",
