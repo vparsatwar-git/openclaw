@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ async function installedFixture(
   options: {
     avatar?: string;
     extraWorkspaceFiles?: string[];
+    packageBootstrap?: boolean;
     soulContent?: string | Buffer;
     withPackage?: boolean;
   } = {},
@@ -45,7 +47,6 @@ async function installedFixture(
       name: "Worker",
       ...(options.avatar ? { identity: { avatar: options.avatar } } : {}),
     },
-    metadata: { "openclaw.config": "profiles/openclaw.yml" },
     workspace: {
       bootstrapFiles: { "SOUL.md": { source: "source/SOUL.md" } },
       files: [
@@ -105,9 +106,24 @@ async function installedFixture(
     integrity: "sha256:manifest",
     byteLength: 100,
   };
+  const packageBootstrapContent = Buffer.from("# First run\n\nReview the repository map first.\n");
+  const packageBootstrapPath = join(root, "BOOTSTRAP.md");
+  if (options.packageBootstrap) {
+    await writeFile(packageBootstrapPath, packageBootstrapContent);
+  }
   const plan = await buildClawAddPlan({
     manifest: parsed.manifest,
     source,
+    ...(options.packageBootstrap
+      ? {
+          packageBootstrap: {
+            sourcePath: "BOOTSTRAP.md",
+            realPath: packageBootstrapPath,
+            byteLength: packageBootstrapContent.byteLength,
+            digest: `sha256:${createHash("sha256").update(packageBootstrapContent).digest("hex")}`,
+          },
+        }
+      : {}),
     openClawProfile,
     context: { workspace: join(root, "workspace-worker") },
   });
@@ -199,7 +215,6 @@ describe("exportClawAgent", () => {
       manifest: {
         schemaVersion: 1,
         agent: { id: "worker", name: "Worker" },
-        metadata: { "openclaw.config": "profiles/openclaw.yml" },
         workspace: {
           bootstrapFiles: {},
           files: [{ source: "workspace/reference/policy.md", path: "reference/policy.md" }],
@@ -267,6 +282,11 @@ describe("exportClawAgent", () => {
       throw new Error(JSON.stringify(exported.diagnostics));
     }
     expect(exported.clawMarkdownBody?.toString("utf8")).toBe("managed soul\n");
+    expect(exported.manifest.metadata).toEqual({});
+    expect(exported.openClawProfile).toMatchObject({
+      schemaVersion: 1,
+      agent: { tools: { profile: "coding" } },
+    });
     expect(exported.manifest.workspace.bootstrapFiles).not.toHaveProperty("SOUL.md");
     await expect(readFile(join(out, "profiles", "openclaw.yml"), "utf8")).resolves.toContain(
       "profile: coding",
@@ -287,6 +307,32 @@ describe("exportClawAgent", () => {
         sourceMcpServers: fixture.sourceMcpServers,
       }),
     ).rejects.toMatchObject({ code: "workspace_files_drifted" });
+  });
+
+  it("exports a pending package bootstrap as package-root BOOTSTRAP.md", async () => {
+    const fixture = await installedFixture({ packageBootstrap: true });
+    const out = join(fixture.root, "exported-bootstrap");
+
+    const result = await exportClawAgent("worker", out, {
+      env: fixture.env,
+      config: fixture.config,
+      packageDeps: fixture.packageDeps,
+      sourceMcpServers: fixture.sourceMcpServers,
+    });
+
+    expect(result.filesWritten).toContain("BOOTSTRAP.md");
+    await expect(readFile(join(out, "BOOTSTRAP.md"), "utf8")).resolves.toContain(
+      "repository map",
+    );
+    const exported = await readClawManifestFile(out);
+    expect(exported.ok).toBe(true);
+    if (!exported.ok) {
+      throw new Error(JSON.stringify(exported.diagnostics));
+    }
+    expect(exported.packageBootstrap).toMatchObject({
+      sourcePath: "BOOTSTRAP.md",
+      byteLength: "# First run\n\nReview the repository map first.\n".length,
+    });
   });
 
   it("exports a whitespace-only SOUL.md as an explicit workspace file", async () => {
