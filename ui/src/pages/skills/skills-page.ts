@@ -41,7 +41,11 @@ import {
   pluginsHubTabs,
   type PluginsHubTab,
 } from "../plugins/plugins-hub.ts";
-import { renderSkills, type SkillDetailTab, type SkillsStatusFilter } from "./view.ts";
+import {
+  renderSkills,
+  type SkillDetailTab,
+  type SkillsStatusFilter,
+} from "./view.ts";
 
 export type SkillsRouteData = {
   gateway: ApplicationContext["gateway"];
@@ -86,6 +90,7 @@ class SkillsPage extends OpenClawLightDomElement {
     text: string;
     acknowledgeSlug?: string;
     acknowledgeVersion?: string;
+    acknowledgeOwnerHandle?: string | null;
     acknowledgeLabel?: string;
   } | null = null;
   @state() clawhubVerdicts: Record<string, ClawHubSkillSecurityVerdict> = {};
@@ -112,7 +117,8 @@ class SkillsPage extends OpenClawLightDomElement {
         this.connected ? this.client : null,
         this.connected ? (this.context?.agents ?? null) : null,
       ] as const,
-    task: ([client, agents]) => (client && agents ? agents.ensureList() : initialState),
+    task: ([client, agents]) =>
+      client && agents ? agents.ensureList() : initialState,
     onComplete: (agents) => {
       if (!agents) {
         return;
@@ -131,7 +137,11 @@ class SkillsPage extends OpenClawLightDomElement {
   });
   private readonly clawhubSearchTask = new Task(this, {
     autoRun: false,
-    args: () => [this.connected ? this.client : null, this.debouncedClawHubSearchQuery] as const,
+    args: () =>
+      [
+        this.connected ? this.client : null,
+        this.debouncedClawHubSearchQuery,
+      ] as const,
     task: ([client, query], { signal }) =>
       client && query ? searchClawHub(client, query, signal) : initialState,
   });
@@ -141,7 +151,9 @@ class SkillsPage extends OpenClawLightDomElement {
       (gateway) => {
         const resetForSourceBind = this.hasBoundGatewaySource;
         this.hasBoundGatewaySource = true;
-        const cleanup = gateway.subscribe((snapshot) => this.applyGatewaySnapshot(snapshot));
+        const cleanup = gateway.subscribe((snapshot) =>
+          this.applyGatewaySnapshot(snapshot),
+        );
         this.applyGatewaySnapshot(gateway.snapshot, resetForSourceBind);
         return cleanup;
       },
@@ -176,9 +188,13 @@ class SkillsPage extends OpenClawLightDomElement {
     super.disconnectedCallback();
   }
 
-  private applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot, resetForSourceBind = false) {
+  private applyGatewaySnapshot(
+    snapshot: ApplicationGatewaySnapshot,
+    resetForSourceBind = false,
+  ) {
     const clientChanged = resetForSourceBind || snapshot.client !== this.client;
-    const connectionChanged = (snapshot.phase === "connected") !== this.connected;
+    const connectionChanged =
+      (snapshot.phase === "connected") !== this.connected;
     this.client = snapshot.client;
     this.connected = snapshot.phase === "connected";
     if (clientChanged || connectionChanged) {
@@ -259,7 +275,11 @@ class SkillsPage extends OpenClawLightDomElement {
       this.routeDataEnabled = false;
       return;
     }
-    if (this.skillsAgentId && data.selectedAgentId && data.selectedAgentId !== this.skillsAgentId) {
+    if (
+      this.skillsAgentId &&
+      data.selectedAgentId &&
+      data.selectedAgentId !== this.skillsAgentId
+    ) {
       return;
     }
     this.agentsLoading = false;
@@ -277,7 +297,9 @@ class SkillsPage extends OpenClawLightDomElement {
     }
     if (
       this.routeDataEnabled &&
-      (this.routeData?.agentsList || this.routeData?.report || this.routeData?.error)
+      (this.routeData?.agentsList ||
+        this.routeData?.report ||
+        this.routeData?.error)
     ) {
       return;
     }
@@ -336,7 +358,10 @@ class SkillsPage extends OpenClawLightDomElement {
     if (this.clawhubSearchTimer) {
       clearTimeout(this.clawhubSearchTimer);
     }
-    this.clawhubSearchTimer = setTimeout(() => this.runClawHubSearch(query), 300);
+    this.clawhubSearchTimer = setTimeout(
+      () => this.runClawHubSearch(query),
+      300,
+    );
   }
 
   private runClawHubSearch(query: string) {
@@ -397,7 +422,9 @@ class SkillsPage extends OpenClawLightDomElement {
   override render() {
     const error = this.skillsError ?? this.agentsError;
     return html`
-      <section class="content-header content-header--page plugins-content-header">
+      <section
+        class="content-header content-header--page plugins-content-header"
+      >
         <div>
           <h1 class="page-title">${titleForRoute("skills")}</h1>
         </div>
@@ -428,7 +455,8 @@ class SkillsPage extends OpenClawLightDomElement {
               this.agentsTask.status === TaskStatus.PENDING,
             report: this.skillsReport,
             agentsList: this.agentsList,
-            selectedAgentId: this.skillsAgentId ?? this.agentsList?.defaultId ?? null,
+            selectedAgentId:
+              this.skillsAgentId ?? this.agentsList?.defaultId ?? null,
             error,
             filter: this.skillsFilter,
             statusFilter: this.skillsStatusFilter,
@@ -456,7 +484,8 @@ class SkillsPage extends OpenClawLightDomElement {
             onFilterChange: (next) => (this.skillsFilter = next),
             onStatusFilterChange: (next) => (this.skillsStatusFilter = next),
             onRefresh: () => void this.refreshPage(),
-            onToggle: (key, enabled) => void updateSkillEnabled(this, key, enabled),
+            onToggle: (key, enabled) =>
+              void updateSkillEnabled(this, key, enabled),
             onEdit: (key, value) => updateSkillEdit(this, key, value),
             onSaveKey: (key) => void saveSkillApiKey(this, key),
             onInstall: (skillKey, name, installId) =>
@@ -468,10 +497,22 @@ class SkillsPage extends OpenClawLightDomElement {
             onDetailClose: () => (this.skillsDetailKey = null),
             onDetailTabChange: (tab) => this.changeDetailTab(tab),
             onClawHubQueryChange: (query) => this.changeClawHubQuery(query),
-            onClawHubDetailOpen: (slug) => void loadClawHubDetail(this, slug),
+            onClawHubDetailOpen: (slug, ownerHandle) =>
+              void loadClawHubDetail(this, slug, ownerHandle),
             onClawHubDetailClose: () => closeClawHubDetail(this),
-            onClawHubInstall: (slug, acknowledgeClawHubRisk, version) =>
-              void installFromClawHub(this, slug, acknowledgeClawHubRisk, version),
+            onClawHubInstall: (
+              slug,
+              acknowledgeClawHubRisk,
+              version,
+              ownerHandle,
+            ) =>
+              void installFromClawHub(
+                this,
+                slug,
+                acknowledgeClawHubRisk,
+                version,
+                ownerHandle,
+              ),
           })}
         </wa-tab-panel>
       `)}

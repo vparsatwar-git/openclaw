@@ -31,7 +31,10 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
-function createState(): { state: SkillsState; request: ReturnType<typeof vi.fn<TestRequest>> } {
+function createState(): {
+  state: SkillsState;
+  request: ReturnType<typeof vi.fn<TestRequest>>;
+} {
   const request = vi.fn<TestRequest>();
   const state: SkillsState = {
     client: {
@@ -43,7 +46,9 @@ function createState(): { state: SkillsState; request: ReturnType<typeof vi.fn<T
         try {
           return {
             ok: true,
-            value: await task(expectDefined(state.client, "connected skill mutation client")),
+            value: await task(
+              expectDefined(state.client, "connected skill mutation client"),
+            ),
             refresh: { ok: true },
           };
         } catch (error) {
@@ -91,7 +96,9 @@ function createState(): { state: SkillsState; request: ReturnType<typeof vi.fn<T
   return { state, request };
 }
 
-function createDeferredRequestQueue(request: ReturnType<typeof vi.fn<TestRequest>>) {
+function createDeferredRequestQueue(
+  request: ReturnType<typeof vi.fn<TestRequest>>,
+) {
   const resolvers: Array<(value: unknown) => void> = [];
   request.mockImplementation(
     () =>
@@ -188,12 +195,13 @@ describe("loadSkills", () => {
     expect(request).toHaveBeenNthCalledWith(1, "skills.status", {});
     expect(request).toHaveBeenNthCalledWith(2, "skills.securityVerdicts", {});
     expect(state.clawhubVerdicts).toEqual({
-      "https://clawhub.ai\u0000agentreceipt\u00001.2.3": expect.objectContaining({
-        ok: true,
-        decision: "pass",
-        securityStatus: "clean",
-        securityPassed: true,
-      }),
+      "https://clawhub.ai\u0000agentreceipt\u00001.2.3":
+        expect.objectContaining({
+          ok: true,
+          decision: "pass",
+          securityStatus: "clean",
+          securityPassed: true,
+        }),
     });
     expect(state.clawhubVerdictsLoading).toBe(false);
     expect(state.clawhubVerdictsError).toBeNull();
@@ -235,7 +243,9 @@ describe("loadSkills", () => {
 
     await loadSkills(state);
 
-    expect(request).toHaveBeenNthCalledWith(1, "skills.status", { agentId: "research" });
+    expect(request).toHaveBeenNthCalledWith(1, "skills.status", {
+      agentId: "research",
+    });
     expect(request).toHaveBeenNthCalledWith(2, "skills.securityVerdicts", {
       agentId: "research",
     });
@@ -266,7 +276,9 @@ describe("loadSkills", () => {
     const secondLoad = loadSkills(state);
     await Promise.resolve();
 
-    expect(pendingRequests.map(({ method, payload }) => [method, payload])).toEqual([
+    expect(
+      pendingRequests.map(({ method, payload }) => [method, payload]),
+    ).toEqual([
       ["skills.status", { agentId: "alpha" }],
       ["skills.status", { agentId: "beta" }],
     ]);
@@ -287,7 +299,9 @@ describe("loadSkills", () => {
 
     expect(state.skillsAgentId).toBe("beta");
     expect(state.skillsReport?.workspaceDir).toBe("/tmp/beta");
-    expect(state.skillsReport?.skills.map((skill) => skill.name)).toEqual(["Beta"]);
+    expect(state.skillsReport?.skills.map((skill) => skill.name)).toEqual([
+      "Beta",
+    ]);
     expect(state.skillsLoading).toBe(false);
   });
 
@@ -306,7 +320,9 @@ describe("loadSkills", () => {
     queue.resolveNext({
       workspaceDir: "/tmp/stale-alpha",
       managedSkillsDir: "/tmp/skills",
-      skills: [{ name: "Stale Alpha", skillKey: "stale-alpha", source: "workspace" }],
+      skills: [
+        { name: "Stale Alpha", skillKey: "stale-alpha", source: "workspace" },
+      ],
     });
     await firstLoad;
 
@@ -316,12 +332,20 @@ describe("loadSkills", () => {
     queue.resolveNext({
       workspaceDir: "/tmp/current-alpha",
       managedSkillsDir: "/tmp/skills",
-      skills: [{ name: "Current Alpha", skillKey: "current-alpha", source: "workspace" }],
+      skills: [
+        {
+          name: "Current Alpha",
+          skillKey: "current-alpha",
+          source: "workspace",
+        },
+      ],
     });
     await secondLoad;
 
     expect(state.skillsReport?.workspaceDir).toBe("/tmp/current-alpha");
-    expect(state.skillsReport?.skills.map((skill) => skill.name)).toEqual(["Current Alpha"]);
+    expect(state.skillsReport?.skills.map((skill) => skill.name)).toEqual([
+      "Current Alpha",
+    ]);
     expect(state.skillsLoading).toBe(false);
   });
 
@@ -387,7 +411,10 @@ describe("loadSkills", () => {
     expect(state.skillsLoading).toBe(false);
     expect(state.clawhubVerdictsLoading).toBe(true);
 
-    resolveVerdicts({ schema: "openclaw.skills.security-verdicts.v1", items: [] });
+    resolveVerdicts({
+      schema: "openclaw.skills.security-verdicts.v1",
+      items: [],
+    });
     await Promise.resolve();
     await Promise.resolve();
 
@@ -398,7 +425,8 @@ describe("loadSkills", () => {
     const { state, request } = createState();
     state.skillCardContents = { agentreceipt: "old card" };
     state.skillCardContentKeys = {
-      agentreceipt: "/tmp/workspace/skills/agentreceipt/skill-card.md\u000034\u00001.2.3",
+      agentreceipt:
+        "/tmp/workspace/skills/agentreceipt/skill-card.md\u000034\u00001.2.3",
     };
     request.mockResolvedValueOnce({
       workspaceDir: "/tmp/workspace",
@@ -478,7 +506,9 @@ describe("loadSkillCard", () => {
       agentId: "research",
       skillKey: "agentreceipt",
     });
-    expect(state.skillCardContents.agentreceipt).toBe("# AgentReceipt\n\nLocal trust card.\n");
+    expect(state.skillCardContents.agentreceipt).toBe(
+      "# AgentReceipt\n\nLocal trust card.\n",
+    );
     expect(state.skillCardContentKeys.agentreceipt).toBe(
       "/tmp/workspace/skills/agentreceipt/skill-card.md\u000034\u0000",
     );
@@ -538,7 +568,10 @@ describe("loadSkillCard", () => {
       ...state.skillsReport,
       skills: [
         {
-          ...expectDefined(state.skillsReport.skills[0], "skill card report entry"),
+          ...expectDefined(
+            state.skillsReport.skills[0],
+            "skill card report entry",
+          ),
           clawhub: {
             status: "linked",
             valid: true,
@@ -588,9 +621,9 @@ describe("searchClawHub", () => {
       ],
     });
 
-    await expect(searchClawHub(state.client!, "github", controller.signal)).resolves.toEqual([
-      expect.objectContaining({ slug: "github-new" }),
-    ]);
+    await expect(
+      searchClawHub(state.client!, "github", controller.signal),
+    ).resolves.toEqual([expect.objectContaining({ slug: "github-new" })]);
     expect(request).toHaveBeenCalledWith(
       "skills.search",
       { query: "github", limit: 20 },
@@ -608,12 +641,22 @@ describe("loadClawHubDetail", () => {
     const secondPending = loadClawHubDetail(state, "gitlab");
 
     queue.resolveNext({
-      skill: { slug: "github", displayName: "GitHub", createdAt: 1, updatedAt: 2 },
+      skill: {
+        slug: "github",
+        displayName: "GitHub",
+        createdAt: 1,
+        updatedAt: 2,
+      },
     });
     await firstPending;
 
     queue.resolveNext({
-      skill: { slug: "gitlab", displayName: "GitLab", createdAt: 3, updatedAt: 4 },
+      skill: {
+        slug: "gitlab",
+        displayName: "GitLab",
+        createdAt: 3,
+        updatedAt: 4,
+      },
     });
     await secondPending;
 
@@ -631,12 +674,52 @@ describe("loadClawHubDetail", () => {
     state.clawhubDetailLoading = false;
     state.connected = true;
     queue.resolveNext({
-      skill: { slug: "stale", displayName: "Stale", createdAt: 1, updatedAt: 2 },
+      skill: {
+        slug: "stale",
+        displayName: "Stale",
+        createdAt: 1,
+        updatedAt: 2,
+      },
     });
     await pending;
 
     expect(state.clawhubDetail).toBeNull();
     expect(state.clawhubDetailLoading).toBe(false);
+  });
+
+  it("passes ownerHandle to the detail request for ambiguous slugs", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({
+      skill: {
+        slug: "github",
+        displayName: "GitHub",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    });
+
+    await loadClawHubDetail(state, "github", "octocat");
+
+    expect(request).toHaveBeenCalledWith("skills.detail", {
+      slug: "github",
+      ownerHandle: "octocat",
+    });
+  });
+
+  it("omits ownerHandle from the detail request when not provided", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({
+      skill: {
+        slug: "github",
+        displayName: "GitHub",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    });
+
+    await loadClawHubDetail(state, "github");
+
+    expect(request).toHaveBeenCalledWith("skills.detail", { slug: "github" });
   });
 });
 
@@ -658,7 +741,9 @@ describe("skill mutations", () => {
     const overlappingLoadAgents = vi.fn(async () => undefined);
 
     const refresh = refreshSkills(state, loadAgents);
-    await waitForFast(() => expect(state.skillOperation).toEqual({ kind: "refresh" }));
+    await waitForFast(() =>
+      expect(state.skillOperation).toEqual({ kind: "refresh" }),
+    );
     await refreshSkills(state, overlappingLoadAgents);
     await updateSkillEnabled(state, "github", true);
 
@@ -727,12 +812,17 @@ describe("skill mutations", () => {
         state.skillEdits.github = "  sk-test  ";
         await saveSkillApiKey(state, "github");
       },
-      expectedRequest: ["skills.update", { skillKey: "github", apiKey: "sk-test" }],
-      expectedMessage: "API key saved — stored in openclaw.json (skills.entries.github)",
+      expectedRequest: [
+        "skills.update",
+        { skillKey: "github", apiKey: "sk-test" },
+      ],
+      expectedMessage:
+        "API key saved — stored in openclaw.json (skills.entries.github)",
     },
     {
       name: "installs skills and uses server success messages",
-      run: (state: SkillsState) => installSkill(state, "github", "GitHub", "install-123", true),
+      run: (state: SkillsState) =>
+        installSkill(state, "github", "GitHub", "install-123", true),
       expectedRequest: [
         "skills.install",
         {
@@ -745,18 +835,24 @@ describe("skill mutations", () => {
       expectedMessage: "Installed from registry",
       installMessage: "Installed from registry",
     },
-  ])("$name", async ({ run, expectedRequest, expectedMessage, installMessage }) => {
-    const { state, request } = createState();
-    mockSkillMutationRequests(request, installMessage);
+  ])(
+    "$name",
+    async ({ run, expectedRequest, expectedMessage, installMessage }) => {
+      const { state, request } = createState();
+      mockSkillMutationRequests(request, installMessage);
 
-    await run(state);
+      await run(state);
 
-    const [method, params] = expectedRequest;
-    expect(request).toHaveBeenCalledWith(method, params);
-    expect(state.skillMessages.github).toEqual({ kind: "success", message: expectedMessage });
-    expect(state.skillOperation).toBeNull();
-    expect(state.skillsError).toBeNull();
-  });
+      const [method, params] = expectedRequest;
+      expect(request).toHaveBeenCalledWith(method, params);
+      expect(state.skillMessages.github).toEqual({
+        kind: "success",
+        message: expectedMessage,
+      });
+      expect(state.skillOperation).toBeNull();
+      expect(state.skillsError).toBeNull();
+    },
+  );
 
   it.each([undefined, "", "   ", "\t\n"])(
     "does not clear an existing API key when its replacement is blank: %j",
@@ -791,7 +887,10 @@ describe("skill mutations", () => {
         };
       }
       if (method === "config.set") {
-        storedConfig = JSON.parse((params as { raw: string }).raw) as Record<string, unknown>;
+        storedConfig = JSON.parse((params as { raw: string }).raw) as Record<
+          string,
+          unknown
+        >;
         hash = "hash-2";
         return { hash };
       }
@@ -800,9 +899,16 @@ describe("skill mutations", () => {
         hash = "hash-3";
         return {};
       }
-      return { workspaceDir: "/tmp/workspace", managedSkillsDir: "/tmp/skills", skills: [] };
+      return {
+        workspaceDir: "/tmp/workspace",
+        managedSkillsDir: "/tmp/skills",
+        skills: [],
+      };
     });
-    const client = expectDefined(state.client, "connected skill mutation client");
+    const client = expectDefined(
+      state.client,
+      "connected skill mutation client",
+    );
     const runtimeConfig = createRuntimeConfigCapability({
       snapshot: { client, phase: "connected", sessionKey: "main" },
       subscribe: () => () => undefined,
@@ -815,9 +921,20 @@ describe("skill mutations", () => {
       runtimeConfig.patchForm(["count"], 2);
       await updateSkillEnabled(state, "github", true);
 
-      expect(methods).toEqual(["config.set", "skills.update", "config.get", "skills.status"]);
-      expect(runtimeConfig.state.configForm).toEqual({ count: 2, skillEnabled: true });
-      expect(state.skillMessages.github).toEqual({ kind: "success", message: "Skill enabled" });
+      expect(methods).toEqual([
+        "config.set",
+        "skills.update",
+        "config.get",
+        "skills.status",
+      ]);
+      expect(runtimeConfig.state.configForm).toEqual({
+        count: 2,
+        skillEnabled: true,
+      });
+      expect(state.skillMessages.github).toEqual({
+        kind: "success",
+        message: "Skill enabled",
+      });
     } finally {
       runtimeConfig.dispose();
     }
@@ -827,7 +944,9 @@ describe("skill mutations", () => {
     const { state, request } = createState();
     state.runtimeConfig.runExternalMutation = async (task) => ({
       ok: true,
-      value: await task(expectDefined(state.client, "connected skill mutation client")),
+      value: await task(
+        expectDefined(state.client, "connected skill mutation client"),
+      ),
       refresh: { ok: false, error: "Configuration refresh failed" },
     });
     mockSkillMutationRequests(request);
@@ -852,7 +971,8 @@ describe("skill mutations", () => {
       name: "ClawHub install blocks skill update",
       firstMethod: "skills.install",
       start: (state: SkillsState) => installFromClawHub(state, "github"),
-      blocked: (state: SkillsState) => updateSkillEnabled(state, "calendar", true),
+      blocked: (state: SkillsState) =>
+        updateSkillEnabled(state, "calendar", true),
       expectedMutation: { kind: "clawhub", slug: "github" } as const,
     },
   ])("serializes $name and locks API key edits", async (fixture) => {
@@ -927,7 +1047,9 @@ describe("skill mutations", () => {
             skills: [],
           }),
     );
-    state.client = { request: currentRequest } as unknown as SkillsState["client"];
+    state.client = {
+      request: currentRequest,
+    } as unknown as SkillsState["client"];
     state.skillsAgentRevision += 1;
     state.skillOperation = null;
 
@@ -990,14 +1112,19 @@ describe("skill mutations", () => {
     await waitForFast(() => {
       expect(pendingRequests).toHaveLength(2);
     });
-    expectDefined(pendingRequests[1], "beta skills request after update").resolve({
+    expectDefined(
+      pendingRequests[1],
+      "beta skills request after update",
+    ).resolve({
       workspaceDir: "/tmp/beta-after-update",
       managedSkillsDir: "/tmp/skills",
       skills: [],
     });
     await mutation;
 
-    expect(pendingRequests.map(({ method, payload }) => [method, payload])).toEqual([
+    expect(
+      pendingRequests.map(({ method, payload }) => [method, payload]),
+    ).toEqual([
       ["skills.update", { skillKey: "github", enabled: true }],
       ["skills.status", { agentId: "beta" }],
     ]);
@@ -1072,13 +1199,93 @@ describe("skill mutations", () => {
     });
   });
 
+  it("passes ownerHandle to ClawHub install for ambiguous slugs", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({});
+
+    await installFromClawHub(state, "github", false, undefined, "octocat");
+
+    expect(request).toHaveBeenCalledWith("skills.install", {
+      source: "clawhub",
+      slug: "github",
+      ownerHandle: "octocat",
+    });
+  });
+
+  it("omits ownerHandle from ClawHub install when not provided", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({});
+
+    await installFromClawHub(state, "github");
+
+    expect(request).toHaveBeenCalledWith("skills.install", {
+      source: "clawhub",
+      slug: "github",
+    });
+  });
+
+  it("preserves ownerHandle through the acknowledge retry flow", async () => {
+    const { state, request } = createState();
+    const error = new Error(
+      "ClawHub requires acknowledgement before installing.",
+    ) as Error & {
+      details?: unknown;
+    };
+    error.details = {
+      clawhubTrustCode: "clawhub_risk_acknowledgement_required",
+      version: "1.2.3",
+      warning: "REVIEW REQUIRED",
+    };
+    request.mockImplementation(async (method: string) => {
+      if (method === "skills.install" && request.mock.calls.length === 1) {
+        throw error;
+      }
+      if (method === "skills.install") {
+        return { message: "Installed github@1.2.3" };
+      }
+      return {
+        workspaceDir: "/tmp/workspace",
+        managedSkillsDir: "/tmp/skills",
+        skills: [],
+      };
+    });
+
+    await installFromClawHub(state, "github", false, undefined, "octocat");
+
+    expect(state.clawhubInstallMessage).toEqual({
+      kind: "error",
+      text: expect.stringContaining("Review the ClawHub warning"),
+      acknowledgeSlug: "github",
+      acknowledgeVersion: "1.2.3",
+      acknowledgeOwnerHandle: "octocat",
+      acknowledgeLabel: "Acknowledge risk and install",
+    });
+
+    await installFromClawHub(
+      state,
+      state.clawhubInstallMessage!.acknowledgeSlug!,
+      true,
+      state.clawhubInstallMessage!.acknowledgeVersion,
+      state.clawhubInstallMessage!.acknowledgeOwnerHandle,
+    );
+
+    expect(request).toHaveBeenNthCalledWith(2, "skills.install", {
+      source: "clawhub",
+      slug: "github",
+      ownerHandle: "octocat",
+      version: "1.2.3",
+      acknowledgeClawHubRisk: true,
+    });
+  });
+
   it("shows ClawHub trust warnings returned by successful skill installs", async () => {
     const { state, request } = createState();
     request.mockImplementation(async (method: string) => {
       if (method === "skills.install") {
         return {
           message: "Installed github@1.2.3",
-          warning: "REVIEW RECOMMENDED - ClawHub has not completed a fresh clean check",
+          warning:
+            "REVIEW RECOMMENDED - ClawHub has not completed a fresh clean check",
         };
       }
       return {};
@@ -1096,7 +1303,9 @@ describe("skill mutations", () => {
 
   it("shows ClawHub trust warnings from failed skill install error details", async () => {
     const { state, request } = createState();
-    const error = new Error("ClawHub blocked this release; install was not started.") as Error & {
+    const error = new Error(
+      "ClawHub blocked this release; install was not started.",
+    ) as Error & {
       details?: unknown;
     };
     error.details = {
@@ -1116,7 +1325,9 @@ describe("skill mutations", () => {
 
   it("allows retrying acknowledgement-required ClawHub skill installs", async () => {
     const { state, request } = createState();
-    const error = new Error("ClawHub requires acknowledgement before installing.") as Error & {
+    const error = new Error(
+      "ClawHub requires acknowledgement before installing.",
+    ) as Error & {
       details?: unknown;
     };
     error.details = {
@@ -1172,7 +1383,8 @@ describe("skill mutations", () => {
   it.each([
     {
       name: "legacy install",
-      run: (state: SkillsState) => installSkill(state, "github", "GitHub", "install-123"),
+      run: (state: SkillsState) =>
+        installSkill(state, "github", "GitHub", "install-123"),
       expectedRequest: {
         agentId: "alpha",
         name: "GitHub",
@@ -1210,8 +1422,14 @@ describe("skill mutations", () => {
       await pending;
 
       expect(request).toHaveBeenCalledTimes(2);
-      expect(request).toHaveBeenNthCalledWith(1, "skills.install", expectedRequest);
-      expect(request).toHaveBeenNthCalledWith(2, "skills.status", { agentId: "beta" });
+      expect(request).toHaveBeenNthCalledWith(
+        1,
+        "skills.install",
+        expectedRequest,
+      );
+      expect(request).toHaveBeenNthCalledWith(2, "skills.status", {
+        agentId: "beta",
+      });
       expect(state.skillsAgentId).toBe("beta");
       expect(state.skillsReport?.workspaceDir).toBe("/tmp/beta-after-install");
       expect(state.skillMessages).toEqual({});

@@ -6,9 +6,9 @@ import { callGatewayHandler } from "./skills.test-helpers.js";
 const loadConfigMock = vi.fn(() => ({}));
 const listAgentIdsMock = vi.fn<(_cfg: unknown) => string[]>(() => ["main"]);
 const resolveDefaultAgentIdMock = vi.fn(() => "main");
-const resolveAgentWorkspaceDirMock = vi.fn<(_cfg: unknown, _agentId: string) => string>(
-  () => "/tmp/workspace",
-);
+const resolveAgentWorkspaceDirMock = vi.fn<
+  (_cfg: unknown, _agentId: string) => string
+>(() => "/tmp/workspace");
 const buildWorkspaceSkillStatusMock = vi.fn();
 const readLocalSkillCardContentSyncMock = vi.fn();
 const fetchClawHubSkillSecurityVerdictsMock = vi.fn();
@@ -31,13 +31,17 @@ vi.mock("../../agents/agent-scope.js", () => ({
 }));
 
 vi.mock("../../skills/lifecycle/clawhub.js", () => ({
-  installSkillFromClawHub: (...args: unknown[]) => installSkillFromClawHubMock(...args),
-  readLocalSkillCardContentSync: (...args: unknown[]) => readLocalSkillCardContentSyncMock(...args),
-  updateSkillsFromClawHub: (...args: unknown[]) => updateSkillsFromClawHubMock(...args),
+  installSkillFromClawHub: (...args: unknown[]) =>
+    installSkillFromClawHubMock(...args),
+  readLocalSkillCardContentSync: (...args: unknown[]) =>
+    readLocalSkillCardContentSyncMock(...args),
+  updateSkillsFromClawHub: (...args: unknown[]) =>
+    updateSkillsFromClawHubMock(...args),
 }));
 
 vi.mock("../../skills/discovery/status.js", () => ({
-  buildWorkspaceSkillStatus: (...args: unknown[]) => buildWorkspaceSkillStatusMock(...args),
+  buildWorkspaceSkillStatus: (...args: unknown[]) =>
+    buildWorkspaceSkillStatusMock(...args),
 }));
 
 vi.mock("../../skills/lifecycle/install.js", () => ({
@@ -63,7 +67,10 @@ function emptySkillStatusReport() {
   };
 }
 
-async function callSkillsHandler(method: SkillsHandlerName, params: Record<string, unknown>) {
+async function callSkillsHandler(
+  method: SkillsHandlerName,
+  params: Record<string, unknown>,
+) {
   return callGatewayHandler(skillsHandlers, method, params);
 }
 
@@ -75,7 +82,10 @@ function expectEmptySecurityVerdicts(response: unknown): void {
 }
 
 async function expectEmptySecurityVerdictsWithoutFetch(): Promise<void> {
-  const { ok, response, error } = await callSkillsHandler("skills.securityVerdicts", {});
+  const { ok, response, error } = await callSkillsHandler(
+    "skills.securityVerdicts",
+    {},
+  );
 
   expect(error).toBeUndefined();
   expect(ok).toBe(true);
@@ -113,7 +123,9 @@ describe("skills gateway handlers (clawhub)", () => {
       agentId === "research" ? "/tmp/research-workspace" : "/tmp/workspace",
     );
 
-    const { ok, error } = await callSkillsHandler("skills.status", { agentId: "research" });
+    const { ok, error } = await callSkillsHandler("skills.status", {
+      agentId: "research",
+    });
 
     expect(ok).toBe(true);
     expect(error).toBeUndefined();
@@ -171,7 +183,10 @@ describe("skills gateway handlers (clawhub)", () => {
       ],
     });
 
-    const { ok, response, error } = await callSkillsHandler("skills.securityVerdicts", {});
+    const { ok, response, error } = await callSkillsHandler(
+      "skills.securityVerdicts",
+      {},
+    );
 
     expect(error).toBeUndefined();
     expect(fetchClawHubSkillSecurityVerdictsMock).toHaveBeenCalledTimes(1);
@@ -239,11 +254,16 @@ describe("skills gateway handlers (clawhub)", () => {
         },
       ],
     });
-    readLocalSkillCardContentSyncMock.mockReturnValue("# AgentReceipt\n\nLocal trust card.\n");
+    readLocalSkillCardContentSyncMock.mockReturnValue(
+      "# AgentReceipt\n\nLocal trust card.\n",
+    );
 
-    const { ok, response, error } = await callSkillsHandler("skills.skillCard", {
-      skillKey: "agentreceipt",
-    });
+    const { ok, response, error } = await callSkillsHandler(
+      "skills.skillCard",
+      {
+        skillKey: "agentreceipt",
+      },
+    );
 
     expect(error).toBeUndefined();
     expect(ok).toBe(true);
@@ -285,13 +305,21 @@ describe("skills gateway handlers (clawhub)", () => {
     expect(ok).toBe(true);
     expect(error).toBeUndefined();
     const result = response as
-      | { ok?: boolean; message?: string; slug?: string; version?: string; warning?: string }
+      | {
+          ok?: boolean;
+          message?: string;
+          slug?: string;
+          version?: string;
+          warning?: string;
+        }
       | undefined;
     expect(result?.ok).toBe(true);
     expect(result?.message).toBe("Installed calendar@1.2.3");
     expect(result?.slug).toBe("calendar");
     expect(result?.version).toBe("1.2.3");
-    expect(result?.warning).toBe("Review ClawHub security details before installing.");
+    expect(result?.warning).toBe(
+      "Review ClawHub security details before installing.",
+    );
   });
 
   it("deduplicates concurrent exact ClawHub installs across reconnects", async () => {
@@ -310,7 +338,9 @@ describe("skills gateway handlers (clawhub)", () => {
     const first = callSkillsHandler("skills.install", params);
     const reconnectRetry = callSkillsHandler("skills.install", params);
 
-    await vi.waitFor(() => expect(installSkillFromClawHubMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(installSkillFromClawHubMock).toHaveBeenCalledTimes(1),
+    );
     finishInstall?.({
       ok: true,
       slug: "calendar",
@@ -318,9 +348,73 @@ describe("skills gateway handlers (clawhub)", () => {
       targetDir: "/tmp/workspace/skills/calendar",
     });
 
-    const [firstResult, retryResult] = await Promise.all([first, reconnectRetry]);
+    const [firstResult, retryResult] = await Promise.all([
+      first,
+      reconnectRetry,
+    ]);
     expect(firstResult.ok).toBe(true);
     expect(retryResult.ok).toBe(true);
+  });
+
+  it("does not deduplicate concurrent installs for different publishers of the same slug", async () => {
+    let finishInstallA: ((value: unknown) => void) | undefined;
+    let finishInstallB: ((value: unknown) => void) | undefined;
+    installSkillFromClawHubMock
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishInstallA = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishInstallB = resolve;
+        }),
+      );
+
+    const paramsA = {
+      source: "clawhub",
+      slug: "imap-smtp-email",
+      ownerHandle: "gzlicanyi",
+    } as const;
+    const paramsB = {
+      source: "clawhub",
+      slug: "imap-smtp-email",
+      ownerHandle: "wangchenyu8",
+    } as const;
+
+    const installA = callSkillsHandler("skills.install", paramsA);
+    const installB = callSkillsHandler("skills.install", paramsB);
+
+    // Both installs should be in flight (not deduplicated)
+    await vi.waitFor(() =>
+      expect(installSkillFromClawHubMock).toHaveBeenCalledTimes(2),
+    );
+
+    finishInstallA?.({
+      ok: true,
+      slug: "imap-smtp-email",
+      version: "1.0.0",
+      targetDir: "/tmp/workspace/skills/imap-smtp-email-gzlicanyi",
+    });
+    finishInstallB?.({
+      ok: true,
+      slug: "imap-smtp-email",
+      version: "2.0.0",
+      targetDir: "/tmp/workspace/skills/imap-smtp-email-wangchenyu8",
+    });
+
+    const [resultA, resultB] = await Promise.all([installA, installB]);
+    expect(resultA.ok).toBe(true);
+    expect(resultB.ok).toBe(true);
+    // Verify both were called with their respective ownerHandle
+    expect(installSkillFromClawHubMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ ownerHandle: "gzlicanyi" }),
+    );
+    expect(installSkillFromClawHubMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ownerHandle: "wangchenyu8" }),
+    );
   });
 
   it("returns ClawHub skill install trust warnings in Gateway error details", async () => {
@@ -478,7 +572,12 @@ describe("skills gateway handlers (clawhub)", () => {
           skillKey?: string;
           config?: {
             source?: string;
-            results?: Array<{ ok?: boolean; slug?: string; version?: string; warning?: string }>;
+            results?: Array<{
+              ok?: boolean;
+              slug?: string;
+              version?: string;
+              warning?: string;
+            }>;
           };
         }
       | undefined;
@@ -529,7 +628,8 @@ describe("skills gateway handlers (clawhub)", () => {
         ok: false,
         error: "ClawHub blocked this release; update was not started.",
         code: "clawhub_download_blocked",
-        warning: "Latest skill version is marked malicious; OpenClaw will not download it.",
+        warning:
+          "Latest skill version is marked malicious; OpenClaw will not download it.",
       },
     ]);
 
@@ -549,7 +649,8 @@ describe("skills gateway handlers (clawhub)", () => {
             ok: false,
             error: "ClawHub blocked this release; update was not started.",
             code: "clawhub_download_blocked",
-            warning: "Latest skill version is marked malicious; OpenClaw will not download it.",
+            warning:
+              "Latest skill version is marked malicious; OpenClaw will not download it.",
           },
         ],
       },
@@ -563,10 +664,13 @@ describe("skills gateway handlers (clawhub)", () => {
             ok: false,
             error: "ClawHub blocked this release; update was not started.",
             code: "clawhub_download_blocked",
-            warning: "Latest skill version is marked malicious; OpenClaw will not download it.",
+            warning:
+              "Latest skill version is marked malicious; OpenClaw will not download it.",
           },
         ],
-        warnings: ["Latest skill version is marked malicious; OpenClaw will not download it."],
+        warnings: [
+          "Latest skill version is marked malicious; OpenClaw will not download it.",
+        ],
       },
     });
   });
