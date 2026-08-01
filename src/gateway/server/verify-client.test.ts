@@ -3,6 +3,7 @@
  */
 import http from "node:http";
 import { describe, expect, it } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { testState } from "../test-helpers.runtime-state.js";
 import {
@@ -117,6 +118,16 @@ describe("createGatewayVerifyClient", () => {
     expect(ok).toBe(false);
   });
 
+  it("passes canonical Chrome extension (browser copilot) origins for post-handshake validation", async () => {
+    const copilotOrigin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+    const ok = await verify(
+      makeClient(),
+      makeReq({ origin: copilotOrigin, host: "127.0.0.1:18789" }),
+      copilotOrigin,
+    );
+    expect(ok).toBe(true);
+  });
+
   it("treats loopback with forwarded headers as non-local (no local-loopback fallback)", async () => {
     const vc = makeClient({});
     const req = {
@@ -169,6 +180,45 @@ describe("createGatewayVerifyClient upgrade seam", () => {
       } finally {
         ws.close();
       }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it("re-evaluates the origin gate after a runtime config change (both admission stages read the runtime getter)", async () => {
+    testState.gatewayControlUi = { allowedOrigins: [] };
+    setRuntimeConfigSnapshot({
+      gateway: { controlUi: { allowedOrigins: [] } },
+    } as OpenClawConfig);
+    const harness = await createGatewaySuiteHarness();
+    try {
+      // Startup runtime config denies every browser origin.
+      expect(await requestUpgrade(harness.port, ALLOWED_BROWSER_ORIGIN)).toEqual({
+        status: 403,
+        upgraded: false,
+      });
+
+      // Simulate a live config write that allows the origin. Publishing a new
+      // runtime snapshot is the same mechanism the post-handshake admission
+      // path reads, so both gates now decide under the same policy.
+      setRuntimeConfigSnapshot({
+        gateway: { controlUi: { allowedOrigins: [ALLOWED_BROWSER_ORIGIN] } },
+      } as OpenClawConfig);
+
+      expect(await requestUpgrade(harness.port, ALLOWED_BROWSER_ORIGIN)).toEqual({
+        status: 101,
+        upgraded: true,
+      });
+
+      // Removing the allowlist entry re-tightens pre-handshake admission.
+      setRuntimeConfigSnapshot({
+        gateway: { controlUi: { allowedOrigins: [] } },
+      } as OpenClawConfig);
+
+      expect(await requestUpgrade(harness.port, ALLOWED_BROWSER_ORIGIN)).toEqual({
+        status: 403,
+        upgraded: false,
+      });
     } finally {
       await harness.close();
     }

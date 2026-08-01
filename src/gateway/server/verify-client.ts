@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { OpenClawConfig } from "../../config/types.js";
 import { isLocalDirectRequest } from "../net.js";
-import { checkBrowserOrigin } from "../origin-check.js";
+import { checkBrowserOrigin, normalizeChromeExtensionOrigin } from "../origin-check.js";
 
 const HTTP_FORBIDDEN = 403;
 
@@ -18,7 +18,10 @@ type GatewayVerifyClientParams = {
  * trusted-proxy inputs as the post-handshake admission path, so loopback
  * requests carrying forwarded/proxy headers are not treated as direct-local
  * clients. Non-browser clients send no Origin and pass through; they
- * authenticate post-handshake.
+ * authenticate post-handshake. Canonical Chrome extension (browser copilot)
+ * origins also pass through; the post-handshake admission path skips its
+ * generic origin check for them (`hasCopilotExtensionOrigin`) and validates
+ * the exact origin against the paired device.
  */
 export function createGatewayVerifyClient(params: GatewayVerifyClientParams) {
   const { log, getConfigSnapshot } = params;
@@ -32,7 +35,7 @@ export function createGatewayVerifyClient(params: GatewayVerifyClientParams) {
     const controlUi = snapshot.gateway?.controlUi;
     const requestOrigin = info.origin?.slice(0, 256);
 
-    if (!requestOrigin) {
+    if (!requestOrigin || normalizeChromeExtensionOrigin(requestOrigin)) {
       callback(true);
       return;
     }

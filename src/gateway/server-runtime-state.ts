@@ -302,7 +302,7 @@ export async function createGatewayRuntimeState(params: {
       maxPayload: MAX_PREAUTH_PAYLOAD_BYTES,
       verifyClient: createGatewayVerifyClient({
         log: params.log,
-        getConfigSnapshot: () => params.cfg,
+        getConfigSnapshot: loadRuntimeConfig,
       }),
     });
     const preauthConnectionBudget = createPreauthConnectionBudget();
