@@ -236,12 +236,7 @@ export function createTelegramTextSender(config: {
     let sentChunkCount = 0;
     let pending: PendingDeliveredTextChunk | undefined;
 
-    const flushPending = async (finalPart: boolean) => {
-      if (!pending) {
-        return;
-      }
-      const entry = pending;
-      pending = undefined;
+    const flushEntry = async (entry: PendingDeliveredTextChunk, finalPart: boolean) => {
       let keyboardOnMessage = entry.attemptedWithKeyboard;
       if (finalPart && replyMarkup && !entry.attemptedWithKeyboard) {
         try {
@@ -274,6 +269,15 @@ export function createTelegramTextSender(config: {
       );
     };
 
+    const flushPending = async (finalPart: boolean) => {
+      if (!pending) {
+        return;
+      }
+      const entry = pending;
+      pending = undefined;
+      await flushEntry(entry, finalPart);
+    };
+
     const record = async (params: {
       result: TelegramMessageLike;
       acceptedParams?: TelegramThreadScopedParams | TelegramRichMessageContextParams;
@@ -283,7 +287,7 @@ export function createTelegramTextSender(config: {
       const messageId = resolveTelegramMessageIdOrThrow(params.result, context);
       const reportChatId = params.result?.chat?.id ?? chatId;
       recordSentMessage(chatId, messageId, cfg);
-      await flushPending(false);
+      const previous = pending;
       pending = {
         result: params.result,
         messageId,
@@ -292,6 +296,9 @@ export function createTelegramTextSender(config: {
         reportChatId,
         attemptedWithKeyboard: params.attemptedWithKeyboard,
       };
+      if (previous) {
+        await flushEntry(previous, false);
+      }
       lastMessageId = String(messageId);
       lastChatId = String(reportChatId);
       lastAcceptedParams = params.acceptedParams;
@@ -524,6 +531,15 @@ export function createTelegramTextSender(config: {
             throw err;
           }
           const fallbackChunks = fallbackPlan.chunks;
+          if (!fallbackChunks.some((fallbackText) => fallbackText.trim().length > 0)) {
+            if (isTelegramEmptyContentError(err)) {
+              sendLogger.warn(
+                `telegram ${context} rich fallback rendered empty; skipping: ${formatErrorMessage(err)}`,
+              );
+              continue;
+            }
+            throw err;
+          }
           const fallbackReplyChunkCount = Math.max(chunks.length, fallbackChunks.length);
           for (let fallbackIndex = 0; fallbackIndex < fallbackChunks.length; fallbackIndex += 1) {
             const fallbackText = fallbackChunks[fallbackIndex] ?? "";
@@ -536,10 +552,21 @@ export function createTelegramTextSender(config: {
               plannedFinalAttempt,
               options.replyToAlreadyUsed === true,
             );
-            const plainResult = await sendTelegramTextChunk(
-              { plainText: fallbackText },
-              fallbackParams,
-            );
+            let plainResult: Awaited<ReturnType<typeof sendTelegramTextChunk>>;
+            try {
+              plainResult = await sendTelegramTextChunk(
+                { plainText: fallbackText },
+                fallbackParams,
+              );
+            } catch (fallbackErr) {
+              if (!isTelegramEmptyContentError(fallbackErr)) {
+                throw fallbackErr;
+              }
+              sendLogger.warn(
+                `telegram ${context} rich plain fallback rejected as empty content; skipping: ${formatErrorMessage(fallbackErr)}`,
+              );
+              continue;
+            }
             await delivery.record({
               result: plainResult.result,
               acceptedParams: plainResult.acceptedParams,

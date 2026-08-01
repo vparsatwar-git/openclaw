@@ -1450,6 +1450,46 @@ describe("sendMessageTelegram", () => {
     });
   });
 
+  it("skips a rich plain fallback when Telegram also rejects it as empty", async () => {
+    const onDeliveryResult = vi.fn();
+    botRawApi.sendRichMessage.mockRejectedValueOnce(createRichContentRequiredError());
+    botApi.sendMessage.mockRejectedValueOnce(new Error("Bad Request: message text is empty"));
+
+    const result = await sendMessageTelegram("123", "visible rich fallback", {
+      cfg: { channels: { telegram: { richMessages: true } } },
+      token: "tok",
+      onDeliveryResult,
+    });
+
+    expect(botRawApi.sendRichMessage).toHaveBeenCalledTimes(1);
+    expect(botApi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ messageId: "", chatId: "123" });
+    expect(onDeliveryResult).not.toHaveBeenCalled();
+  });
+
+  it("abandons a later delivered chunk as non-final when previous delivery reporting fails", async () => {
+    const onDeliveryResult = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("delivery reporting failed"))
+      .mockResolvedValueOnce(undefined);
+    botApi.sendMessage
+      .mockResolvedValueOnce({ message_id: 76, chat: { id: "123" } })
+      .mockResolvedValueOnce({ message_id: 77, chat: { id: "123" } });
+
+    await expect(
+      sendMessageTelegram("123", "A".repeat(4200), {
+        cfg: TELEGRAM_TEST_CFG,
+        token: "tok",
+        onDeliveryResult,
+      }),
+    ).rejects.toThrow("delivery reporting failed");
+
+    expect(botApi.sendMessage).toHaveBeenCalledTimes(2);
+    expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+    expect(onDeliveryResult.mock.calls[0]?.[0]?.messageId).toBe("76");
+    expect(onDeliveryResult.mock.calls[1]?.[0]?.messageId).toBe("77");
+  });
+
   it("routes caller HTML through the legacy HTML transport on rich accounts", async () => {
     // Rich HTML treats literal newlines as insignificant; parse_mode HTML keeps
     // them, so caller-authored HTML must stay on the legacy transport.
