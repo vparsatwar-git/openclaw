@@ -1,6 +1,7 @@
 import type { QueueMode } from "../../../../src/auto-reply/reply/queue/types.js";
 import { t } from "../../i18n/index.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatTranscriptRevision } from "../../lib/chat/chat-types.ts";
+import { visibleSessionMatches } from "../../lib/sessions/index.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { loadChatBranches, loadChatHistory, type ChatState } from "./chat-history.ts";
 import {
@@ -24,7 +25,7 @@ import {
 import {
   isActiveLeafChangedError,
   requestChatSend,
-  resolveDisplayedLeafEntryId,
+  resolveDisplayedTranscriptRevision,
 } from "./chat-send-request.ts";
 import { chatOutboxDrainDependencies, sendQueuedChatMessage } from "./chat-send.ts";
 import { listStoredChatOutboxes, storedChatOutboxScopeKey } from "./composer-persistence.ts";
@@ -44,6 +45,7 @@ export async function sendChatMessageWithGeneratedRunId(
     canApplyError?: () => boolean;
     queueMode?: QueueMode;
     runId?: string;
+    transcriptRevision?: ChatTranscriptRevision;
   } = {},
 ): Promise<ChatSendAck | null> {
   if (!state.client || !state.connected) {
@@ -59,16 +61,16 @@ export async function sendChatMessageWithGeneratedRunId(
     setChatError(state, null);
   }
   const runId = options.runId ?? generateUUID();
-  // Only an authoritative history/cache commit can advance this token. Optimistic
-  // sends do not know their persisted leaf id; direct sends must fail closed while
-  // restored outbox drains intentionally omit the precondition.
-  const expectedLeafEntryId = resolveDisplayedLeafEntryId(state);
+  // Direct sends capture the rendered generation and leaf in one synchronous read.
+  // Queued sends pass their durable submit-time revision through this helper.
+  const transcriptRevision =
+    options.transcriptRevision ?? resolveDisplayedTranscriptRevision(state);
   try {
     return await requestChatSend(state, {
       message: msg,
       attachments,
       runId,
-      ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
+      ...(transcriptRevision ? { transcriptRevision } : {}),
       ...(options.queueMode ? { queueMode: options.queueMode } : {}),
     });
   } catch (err) {
@@ -133,6 +135,11 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string) {
   ) {
     return;
   }
+  const transcriptRevision =
+    !item.localCommandName &&
+    visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId)
+      ? resolveDisplayedTranscriptRevision(host as unknown as ChatState)
+      : undefined;
   let outbox = listStoredChatOutboxes(host).find((candidate) =>
     candidate.queue.some((entry) => entry.id === item.id),
   );
@@ -152,6 +159,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string) {
           sendError: undefined,
           sendRunId: entry.sendState === "failed" ? generateUUID() : entry.sendRunId,
           sendState: undefined,
+          ...(transcriptRevision ? { transcriptRevision } : {}),
         }));
         if (!retry) {
           setChatError(host, OFFLINE_QUEUE_STORAGE_ERROR);
@@ -185,6 +193,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string) {
     sendError: undefined,
     sendRunId: entry.sendState === "failed" ? generateUUID() : entry.sendRunId,
     sendState: reconnectSafeQueuedSendState(host),
+    ...(transcriptRevision ? { transcriptRevision } : {}),
   }));
   if (!retry) {
     setChatError(host, OFFLINE_QUEUE_STORAGE_ERROR);

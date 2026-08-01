@@ -3,6 +3,7 @@ import type {
   ChatAttachment,
   ChatQueueItem,
   ChatQueueSkillWorkshopRevision,
+  ChatTranscriptRevision,
 } from "./chat-types.ts";
 import { normalizeSenderIdentity } from "./sender-label.ts";
 
@@ -70,6 +71,23 @@ function normalizeSkillWorkshopRevision(
   return {
     proposalId,
     ...(agentId ? { agentId: normalizeAgentId(agentId) } : {}),
+  };
+}
+
+function normalizeTranscriptRevision(value: unknown): ChatTranscriptRevision | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const entry = value as Record<string, unknown>;
+  const expectedLeafEntryId =
+    entry.expectedLeafEntryId === null ? null : normalizeOptionalString(entry.expectedLeafEntryId);
+  if (expectedLeafEntryId === undefined) {
+    return undefined;
+  }
+  const sessionId = normalizeOptionalString(entry.sessionId);
+  return {
+    expectedLeafEntryId,
+    ...(sessionId ? { sessionId } : {}),
   };
 }
 
@@ -152,6 +170,10 @@ export function normalizeStoredQueueItem(value: unknown): ChatQueueItem | null {
   const skillWorkshopRevision = normalizeSkillWorkshopRevision(entry.skillWorkshopRevision);
   if (skillWorkshopRevision) {
     item.skillWorkshopRevision = skillWorkshopRevision;
+  }
+  const transcriptRevision = normalizeTranscriptRevision(entry.transcriptRevision);
+  if (transcriptRevision) {
+    item.transcriptRevision = transcriptRevision;
   }
   return item;
 }
