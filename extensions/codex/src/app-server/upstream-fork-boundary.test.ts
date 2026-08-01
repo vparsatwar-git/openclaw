@@ -1,7 +1,9 @@
+import { Buffer } from "node:buffer";
 import type { SessionTranscriptMessageEntry } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, vi } from "vitest";
 import type { CodexThreadItem, CodexTurn } from "./protocol.js";
 import { resolveCodexUpstreamForkBoundary } from "./upstream-fork-boundary.js";
+import { attachImportedHistoryProvenance } from "./upstream-prompt-provenance.js";
 
 const transcriptMocks = vi.hoisted(() => ({
   readVisibleEntries: vi.fn(),
@@ -27,18 +29,28 @@ async function resolveFromTurns(params: {
   turns: readonly CodexTurn[];
   userMessageOrdinal: number;
   localPrefixTexts: readonly (string | undefined)[];
+  /** Which prefix rows came from bounded history import. Defaults to all of them, since
+   * most cases here model an adopted thread; pass false to model a live local row. */
+  localPrefixImported?: readonly boolean[];
 }) {
-  const entries: SessionTranscriptMessageEntry[] = params.localPrefixTexts.map((text, index) => ({
-    entryId: `entry-${index}`,
-    parentId: index > 0 ? `entry-${index - 1}` : null,
-    seq: index,
-    role: "user",
-    message: {
-      role: "user",
+  const entries: SessionTranscriptMessageEntry[] = params.localPrefixTexts.map((text, index) => {
+    const message = {
+      role: "user" as const,
       content: text ?? [{ type: "image", data: "", mimeType: "image/png" }],
       timestamp: index,
-    },
-  }));
+    };
+    return {
+      entryId: `entry-${index}`,
+      parentId: index > 0 ? `entry-${index - 1}` : null,
+      seq: index,
+      role: "user",
+      // Mark through the real producer so this cannot drift from what import writes.
+      message:
+        (params.localPrefixImported?.[index] ?? true)
+          ? attachImportedHistoryProvenance(message as never)
+          : message,
+    } as SessionTranscriptMessageEntry;
+  });
   transcriptMocks.readVisibleEntries.mockResolvedValue(entries);
   const result = await resolveCodexUpstreamForkBoundary({
     agentId: "main",
@@ -138,6 +150,108 @@ describe("resolveCodexUpstreamForkBoundaryFromTurns", () => {
       turns: [turn("turn-1", [user("persisted")])],
       userMessageOrdinal: 0,
       localPrefixTexts: ["local mirror"],
+    });
+
+    expect(result).toMatchObject({ ok: false, code: "drift-mismatch" });
+  });
+
+  it("forks when history import trimmed the stored copy of the upstream prompt", async () => {
+    const result = await resolveFromTurns({
+      turns: [turn("turn-1", [user(" \n  prompt  \n ")])],
+      userMessageOrdinal: 0,
+      localPrefixTexts: ["prompt"],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      boundary: {
+        beforeTurnId: "turn-1",
+        targetTurnId: "turn-1",
+        retainedMarker: { turnId: null, userMessageCount: 0 },
+      },
+    });
+  });
+
+  it("keeps forking past a trimmed prefix message", async () => {
+    const result = await resolveFromTurns({
+      turns: [turn("turn-1", [user("  one  ")]), turn("turn-2", [user("two")])],
+      userMessageOrdinal: 1,
+      localPrefixTexts: ["one", "two"],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      boundary: {
+        beforeTurnId: "turn-2",
+        targetTurnId: "turn-2",
+        retainedMarker: { turnId: "turn-1", userMessageCount: 1 },
+      },
+    });
+  });
+
+  it("forks when history import truncated an oversized upstream prompt", async () => {
+    const oversized = "x".repeat(64 * 1024 + 10);
+    const suffix = "\n\n[Message truncated during Codex history import.]";
+    const stored = `${oversized.slice(0, 64 * 1024 - Buffer.byteLength(suffix, "utf8"))}${suffix}`;
+
+    const result = await resolveFromTurns({
+      turns: [turn("turn-1", [user(oversized)])],
+      userMessageOrdinal: 0,
+      localPrefixTexts: [stored],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      boundary: {
+        beforeTurnId: "turn-1",
+        targetTurnId: "turn-1",
+        retainedMarker: { turnId: null, userMessageCount: 0 },
+      },
+    });
+  });
+
+  // Documented widening, pinned deliberately: past the retained prefix the local mirror
+  // holds nothing to compare against, so a changed tail on an oversized message is
+  // accepted. main rejected it, but only by rejecting every oversized message.
+  it("accepts an oversized message whose discarded tail differs", async () => {
+    const suffix = "\n\n[Message truncated during Codex history import.]";
+    const retained = "x".repeat(64 * 1024 - Buffer.byteLength(suffix, "utf8"));
+    const importedFromAnEarlierTail = `${retained}${suffix}`;
+
+    const result = await resolveFromTurns({
+      // The tail must exceed the suffix length, or the total stays under the cap and
+      // nothing is truncated.
+      turns: [turn("turn-1", [user(`${retained}${"a tail that differs. ".repeat(20)}`)])],
+      userMessageOrdinal: 0,
+      localPrefixTexts: [importedFromAnEarlierTail],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      boundary: {
+        beforeTurnId: "turn-1",
+        targetTurnId: "turn-1",
+        retainedMarker: { turnId: null, userMessageCount: 0 },
+      },
+    });
+  });
+
+  it("keeps exact matching for a live row that history import did not write", async () => {
+    const result = await resolveFromTurns({
+      turns: [turn("turn-1", [user("  deploy  ")])],
+      userMessageOrdinal: 0,
+      localPrefixTexts: ["deploy"],
+      localPrefixImported: [false],
+    });
+
+    expect(result).toMatchObject({ ok: false, code: "drift-mismatch" });
+  });
+
+  it("still rejects drift that trimming cannot explain", async () => {
+    const result = await resolveFromTurns({
+      turns: [turn("turn-1", [user("  upstream  ")])],
+      userMessageOrdinal: 0,
+      localPrefixTexts: ["local"],
     });
 
     expect(result).toMatchObject({ ok: false, code: "drift-mismatch" });
