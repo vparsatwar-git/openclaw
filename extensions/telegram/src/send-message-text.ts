@@ -362,7 +362,17 @@ export function createTelegramTextSender(config: {
             throw err;
           }
           if (chunk.htmlText && chunk.plainText.trim().length > 0) {
-            sent = await sendTelegramTextChunk({ plainText: chunk.plainText }, sendParams);
+            try {
+              sent = await sendTelegramTextChunk({ plainText: chunk.plainText }, sendParams);
+            } catch (fallbackErr) {
+              if (!isTelegramEmptyContentError(fallbackErr)) {
+                throw fallbackErr;
+              }
+              sendLogger.warn(
+                `telegram ${context} plain fallback rejected as empty content; skipping: ${formatErrorMessage(fallbackErr)}`,
+              );
+              continue;
+            }
           } else {
             sendLogger.warn(
               `telegram ${context} chunk rejected as empty content; skipping: ${formatErrorMessage(err)}`,

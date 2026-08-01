@@ -1287,6 +1287,22 @@ describe("sendMessageTelegram", () => {
     expect(result.messageId).toBe("");
   });
 
+  it("retries a visible plain fallback when formatted content is rejected as empty", async () => {
+    botApi.sendMessage
+      .mockRejectedValueOnce(new Error("Bad Request: message text is empty"))
+      .mockResolvedValueOnce({ message_id: 70, chat: { id: "123" } });
+
+    const result = await sendMessageTelegram("123", "visible fallback", {
+      cfg: TELEGRAM_TEST_CFG,
+      token: "tok",
+    });
+
+    expect(botApi.sendMessage).toHaveBeenCalledTimes(2);
+    expect(botApi.sendMessage.mock.calls[1]?.[1]).toBe("visible fallback");
+    expect(botApi.sendMessage.mock.calls[1]?.[2]).toBeUndefined();
+    expect(result).toEqual({ messageId: "70", chatId: "123" });
+  });
+
   it("retrofits the inline keyboard when the trailing chunk is rejected as empty", async () => {
     // Regression: reply_markup rides the last ATTEMPTED chunk. When Telegram
     // rejects that trailing chunk as empty, the keyboard must land on the last
@@ -1299,6 +1315,7 @@ describe("sendMessageTelegram", () => {
     const onDeliveryResult = vi.fn();
     botApi.sendMessage
       .mockResolvedValueOnce({ message_id: 71, chat: { id: "123" } })
+      .mockRejectedValueOnce(new Error("Bad Request: message text is empty"))
       .mockRejectedValueOnce(new Error("Bad Request: message text is empty"));
     botApi.editMessageReplyMarkup.mockResolvedValueOnce({ message_id: 71 });
 
@@ -1310,7 +1327,7 @@ describe("sendMessageTelegram", () => {
       promptContextProjectionPlan: { cursor, finalPart: true },
     });
 
-    expect(botApi.sendMessage).toHaveBeenCalledTimes(2);
+    expect(botApi.sendMessage).toHaveBeenCalledTimes(3);
     expect(botApi.editMessageReplyMarkup).toHaveBeenCalledTimes(1);
     const editCall = botApi.editMessageReplyMarkup.mock.calls[0];
     expect(editCall?.[0]).toBe("123");
@@ -1337,6 +1354,7 @@ describe("sendMessageTelegram", () => {
     });
     const onDeliveryResult = vi.fn();
     botApi.sendMessage
+      .mockRejectedValueOnce(new Error("Bad Request: message text is empty"))
       .mockRejectedValueOnce(new Error("Bad Request: message text is empty"))
       .mockResolvedValueOnce({ message_id: 72, chat: { id: "123" } });
 
@@ -1371,6 +1389,7 @@ describe("sendMessageTelegram", () => {
     const onDeliveryResult = vi.fn();
     botApi.sendMessage
       .mockResolvedValueOnce({ message_id: 74, chat: { id: "123" } })
+      .mockRejectedValueOnce(new Error("Bad Request: message text is empty"))
       .mockRejectedValueOnce(new Error("Bad Request: message text is empty"));
     botApi.editMessageReplyMarkup.mockRejectedValueOnce(
       new Error("Bad Request: message to edit not found"),
