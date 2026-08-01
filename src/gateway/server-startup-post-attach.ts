@@ -880,6 +880,27 @@ export async function startGatewaySidecars(params: {
     }),
   );
 
+  postReadySidecars.push(
+    schedulePostReadySidecarTask({
+      startupTrace: params.startupTrace,
+      name: "sidecars.bundle-mcp-temp-sweep",
+      log: params.log,
+      waitForPostReadyWork: params.waitForPostReadyWork,
+      run: async (isStopped) => {
+        try {
+          const { sweepOrphanedBundleMcpTempDirs } =
+            await import("../agents/cli-runner/bundle-mcp-sweep.js");
+          if (isStopped()) {
+            return;
+          }
+          await sweepOrphanedBundleMcpTempDirs({ log: params.log });
+        } catch (err) {
+          params.log.warn(`bundle MCP temp sweep failed on startup: ${String(err)}`);
+        }
+      },
+    }),
+  );
+
   let restartSentinelWake: GatewayPostReadySidecarHandle | undefined;
   postReadySidecars.push(
     schedulePostReadySidecarTask({
