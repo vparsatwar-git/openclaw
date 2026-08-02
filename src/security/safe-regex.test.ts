@@ -15,18 +15,65 @@ function expectCompiledRegex(pattern: string, flags?: string): RegExp {
   return re;
 }
 
+const REGEX_CASES: Array<[pattern: string, expected: RegExpConstructor | null, flags?: string]> = [
+  ["(a+)+$", null],
+  ["(a|aa)+$", null],
+  ["(a|a)*$", null],
+  ["(?:a|a)*$", null],
+  ["(\\w|\\w)+$", null],
+  ["(.|.)*$", null],
+  ["(.|a)+$", null],
+  ["(\\w|\\d)*$", null],
+  ["([a-f]|[d-z])+$", null],
+  ["([é]|\\D)*$", null],
+  ["(é|É)*$", null, "i"],
+  ["((a|a)|(a|a))*$", null],
+  ["((a|b)|(a|b))*$", null],
+  ["((ab|cd)|(ab|cd))+$", null],
+  ["^(a)(\\1|a)*!$", null],
+  ["(?:(?=a)a|a(?=a))+!", null],
+  ["(?:k|\\P{ASCII})+!", null, "iu"],
+  ["^(😀|.)*!$", null],
+  ["^(\\p{1,2})+!$", null],
+  ["^(\\u{1,2})+!$", null],
+  ["^(\\x{1,2})+!$", null],
+  ["^((a|b)|(a|c))*!$", null],
+  ["^(?i:a|A)+!$", null],
+  ["(?:[\\q{ab}]|ab)+!", null, "v"],
+  ["(?:\\p{RGI_Emoji}|😀)+!", null, "v"],
+  ["^[\\q{a|aa}]+!$", null, "v"],
+  ["^(?:\\uD83D\\uDE00|😀)+!$", null, "u"],
+  ["^(?:[😀]|[😁][😀])+!$", null],
+  ["(a|b)*$", RegExp],
+  ["(ab|cd)*$", RegExp],
+  ["(cat|dog)+$", RegExp],
+  ["(\\d|\\s)*$", RegExp],
+  ["([a-f]|[g-z])*$", RegExp],
+  ["((a|b)|(c|d))*$", RegExp],
+  ["(?:(?=a)a|a(?=a)){2}!", RegExp],
+  ["(?:^a)+$", RegExp],
+  ["(?:a$)+", RegExp],
+  ["(?:(?=a)a)+", RegExp],
+  ["(?i:a)+", RegExp],
+  ["^[\\q{ab}]+!$", RegExp, "v"],
+  ["(?:k|\\P{ASCII})+!", RegExp],
+  ["(?:a|b)+!", RegExp, "iu"],
+  ["([\\w]|[-.])+@([\\w]|[-.])+\\.\\w+", RegExp, "gi"],
+  ["(a|aa){2}$", RegExp],
+  ["(a|a){2}$", RegExp],
+];
+
 describe("safe regex", () => {
-  it.each([
-    ["(a+)+$", null],
-    ["(a|aa)+$", null],
-    ["(a|aa){2}$", RegExp],
-  ] as const)("compiles %s safely", (pattern, expected) => {
-    if (expected === null) {
-      expect(compileSafeRegex(pattern)).toBeNull();
-      return;
-    }
-    expect(compileSafeRegex(pattern)).toBeInstanceOf(expected);
-  });
+  it.each<[string, RegExpConstructor | null, string?]>(REGEX_CASES)(
+    "compiles %s safely",
+    (pattern, expected, flags) => {
+      if (expected === null) {
+        expect(compileSafeRegex(pattern, flags)).toBeNull();
+        return;
+      }
+      expect(compileSafeRegex(pattern, flags)).toBeInstanceOf(expected);
+    },
+  );
 
   it("compiles common safe filter regex", () => {
     const re = expectCompiledRegex("^agent:.*:discord:");
