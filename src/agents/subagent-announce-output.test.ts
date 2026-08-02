@@ -6,6 +6,7 @@ import {
   applySubagentWaitOutcome,
   buildCompactAnnounceStatsLine,
   buildChildCompletionFindings,
+  buildChildCompletionFindingsWithRuns,
   dedupeLatestChildCompletionRows,
   readSubagentOutput,
 } from "./subagent-announce-output.test-support.js";
@@ -596,6 +597,97 @@ describe("buildChildCompletionFindings", () => {
 
     expect(findings).toContain("1. visible task");
     expect(findings).not.toContain("2. visible task");
+  });
+
+  it("returns consumed run ids for visible child completion findings", () => {
+    const findings = buildChildCompletionFindingsWithRuns([
+      {
+        runId: "run-silent",
+        childSessionKey: "agent:main:subagent:silent",
+        task: "silent task",
+        createdAt: 1,
+        completion: { resultText: "ANNOUNCE_SKIP" },
+        outcome: { status: "ok" },
+      },
+      {
+        runId: "run-visible",
+        childSessionKey: "agent:main:subagent:visible",
+        task: "visible task",
+        createdAt: 2,
+        completion: { resultText: "actual output" },
+        outcome: { status: "ok" },
+      },
+    ]);
+
+    expect(findings?.consumedRunIds).toEqual(["run-visible"]);
+    expect(findings?.text).toContain("actual output");
+  });
+
+  it("credits only run ids for child completion sections visible within the findings budget", () => {
+    const children = Array.from({ length: 14 }, (_, index) => {
+      const childNumber = index + 1;
+      const childId = String(childNumber).padStart(2, "0");
+      return {
+        runId: `run-success-${childId}`,
+        childSessionKey: `agent:main:subagent:success-${childId}`,
+        task: `success task ${childId}`,
+        createdAt: childNumber,
+        completion: {
+          resultText: `distinct success payload ${childId} ${"x".repeat(900)}`,
+        },
+        outcome: { status: "ok" as const },
+      };
+    });
+
+    const findings = buildChildCompletionFindingsWithRuns(children);
+
+    expect(findings?.text).toContain("additional child completion results omitted");
+    expect(findings?.consumedRunIds.length).toBeGreaterThan(0);
+    expect(findings?.consumedRunIds.length).toBeLessThan(children.length);
+    const visibleRunIds = children
+      .filter((child) => findings?.text.includes(child.task))
+      .map((child) => child.runId);
+    expect(findings?.consumedRunIds).toEqual(visibleRunIds);
+    for (const child of children.filter(
+      (entry) => !findings?.consumedRunIds.includes(entry.runId),
+    )) {
+      expect(findings?.text).not.toContain(child.task);
+    }
+  });
+
+  it("prioritizes and credits actionable failures over large successes omitted by the budget", () => {
+    const successes = Array.from({ length: 12 }, (_, index) => {
+      const childNumber = index + 1;
+      const childId = String(childNumber).padStart(2, "0");
+      return {
+        runId: `run-large-success-${childId}`,
+        childSessionKey: `agent:main:subagent:large-success-${childId}`,
+        task: `large success task ${childId}`,
+        createdAt: childNumber,
+        completion: {
+          resultText: `large success payload ${childId} ${"x".repeat(900)}`,
+        },
+        outcome: { status: "ok" as const },
+      };
+    });
+    const actionableFailure = {
+      runId: "run-actionable-failure",
+      childSessionKey: "agent:main:subagent:actionable-failure",
+      task: "actionable failure task",
+      createdAt: successes.length + 1,
+      completion: { resultText: "needs requester attention" },
+      outcome: { status: "error" as const, error: "failed" },
+    };
+    const omittedLargeSuccess = successes.at(-1);
+
+    const findings = buildChildCompletionFindingsWithRuns([...successes, actionableFailure]);
+
+    expect(findings?.text).toContain(actionableFailure.task);
+    expect(findings?.consumedRunIds).toContain(actionableFailure.runId);
+    expect(findings?.text).toContain("additional child completion results omitted");
+    expect(omittedLargeSuccess).toBeDefined();
+    expect(findings?.text).not.toContain(omittedLargeSuccess?.task);
+    expect(findings?.consumedRunIds).not.toContain(omittedLargeSuccess?.runId);
   });
 
   it("orders same-timestamp child completions by stable session identity", () => {

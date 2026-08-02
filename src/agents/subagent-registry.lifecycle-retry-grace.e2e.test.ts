@@ -104,6 +104,7 @@ vi.mock("../config/sessions.js", () => ({
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
   loadSessionEntry: (scope: { sessionKey: string }) => sessionStore[scope.sessionKey],
+  loadSessionEntryReadOnly: (scope: { sessionKey: string }) => sessionStore[scope.sessionKey],
 }));
 
 vi.mock("../plugins/hook-runner-global.js", () => ({
@@ -171,6 +172,7 @@ describe("subagent registry lifecycle error grace", () => {
       getLatestSubagentRunByChildSessionKey: mod.getLatestSubagentRunByChildSessionKey,
       isSubagentSessionRunActive: mod.isSubagentSessionRunActive,
       listSubagentRunsForRequester: mod.listSubagentRunsForRequester,
+      markDescendantCompletionConsumedByRequester: vi.fn(() => 0),
       replaceSubagentRunAfterSteer: mod.replaceSubagentRunAfterSteer,
       resolveRequesterForChildSession: mod.resolveRequesterForChildSession,
       shouldIgnorePostCompletionAnnounceForSession:
@@ -199,6 +201,8 @@ describe("subagent registry lifecycle error grace", () => {
       callGateway: callGatewayMock as typeof import("../gateway/call.js").callGateway,
       getRuntimeConfig: loadConfigMock as typeof import("../config/config.js").getRuntimeConfig,
       readSessionEntry: (_storePath, sessionKey) => sessionStore[sessionKey],
+      readSessionMessagesAsync: async (target) =>
+        target.sessionKey ? (chatHistoryBySessionKey.get(target.sessionKey) ?? []) : [],
       resolveAgentIdFromSessionKey: (key) => key?.match(/^agent:([^:]+)/)?.[1] ?? "main",
       resolveStorePath: () => "/tmp/test-store",
     });
@@ -576,8 +580,10 @@ describe("subagent registry lifecycle error grace", () => {
     await waitForAgentCallCount(1);
     expect(readFirstAnnounceOutcome()?.status).toBe("ok");
 
-    // Advance past the original grace window; no timeout completion or
-    // requester-settle wake should be emitted after successful delivery.
+    // Advance past the original grace window; no timeout completion should
+    // re-announce. The exhausted completion announce suspends its delivery,
+    // which fires the one-shot requester settle wake for the undelivered
+    // required completion — that wake is not a completion event.
     await vi.advanceTimersByTimeAsync(30_000);
     await flushAsync();
     const readIdempotencyKey = (request: GatewayRequest) => {
@@ -591,7 +597,7 @@ describe("subagent registry lifecycle error grace", () => {
       getAgentCalls()
         .map(readIdempotencyKey)
         .filter((key) => key.startsWith("announce:requester-settle:")),
-    ).toHaveLength(0);
+    ).toEqual(["announce:requester-settle:agent:main:main:run-timeout-cancel"]);
   });
 
   it("keeps parallel child completion results frozen even when late traffic arrives", async () => {
