@@ -699,9 +699,9 @@ describe("renderSkills", () => {
     installButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     expect(onClawHubDetailOpen).toHaveBeenCalledTimes(1);
-    expect(onClawHubDetailOpen).toHaveBeenCalledWith("github");
+    expect(onClawHubDetailOpen).toHaveBeenCalledWith("github", undefined);
     expect(onClawHubInstall).toHaveBeenCalledTimes(1);
-    expect(onClawHubInstall).toHaveBeenCalledWith("github");
+    expect(onClawHubInstall).toHaveBeenCalledWith("github", undefined, undefined, undefined);
 
     onClawHubInstall.mockClear();
     showModal.mockClear();
@@ -760,7 +760,7 @@ describe("renderSkills", () => {
     detailInstallButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     expect(onClawHubInstall).toHaveBeenCalledTimes(1);
-    expect(onClawHubInstall).toHaveBeenCalledWith("github");
+    expect(onClawHubInstall).toHaveBeenCalledWith("github", undefined, undefined, "openclaw");
   });
 
   it("renders ClawHub acknowledgement retry actions", async () => {
@@ -792,7 +792,7 @@ describe("renderSkills", () => {
     retryButton!.click();
 
     expect(onClawHubInstall).toHaveBeenCalledTimes(1);
-    expect(onClawHubInstall).toHaveBeenCalledWith("github", true, "1.2.3");
+    expect(onClawHubInstall).toHaveBeenCalledWith("github", true, "1.2.3", undefined);
   });
 
   it("renders installed ClawHub verdicts and the local Skill Card tab", async () => {
