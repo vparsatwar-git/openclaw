@@ -880,7 +880,7 @@ describe("noteSecurityWarnings gateway exposure", () => {
         const file = loadExecApprovals();
         const allowlist = file.agents?.main?.allowlist ?? [];
         expect(allowlist).toHaveLength(2);
-        expect(allowlist.map((e) => e.pattern).sort()).toEqual(["/bin/echo", "/usr/bin/safe"]);
+        expect(allowlist.map((e) => e.pattern).toSorted()).toEqual(["/bin/echo", "/usr/bin/safe"]);
         expect(allowlist.every((e) => e.argPattern !== "(a+)+$")).toBe(true);
 
         // Second --fix is a no-op (no FIXED for argPattern)

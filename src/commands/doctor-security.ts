@@ -86,7 +86,7 @@ function migrateUnsafeExecApprovalArgPatterns(file: ExecApprovalsFile = loadExec
   const unsafeKeys = new Set(
     findings.map((f) => `${f.scope}\0${f.pattern}\0${f.argPattern}\0${f.entryId ?? ""}`),
   );
-  const nextAgents: NonNullable<ExecApprovalsFile["agents"]> = { ...(file.agents ?? {}) };
+  const nextAgents: NonNullable<ExecApprovalsFile["agents"]> = { ...file.agents };
   for (const [agentId, agent] of Object.entries(file.agents ?? {})) {
     if (!agent?.allowlist?.length) {
       continue;
