@@ -163,6 +163,242 @@ spawn("node", ["second.js"]); execFile("node", ["third.js"]);
     expect(findings.map((finding) => finding.line)).toEqual([3, 4, 4]);
   });
 
+  it("detects aliased child_process calls", () => {
+    const cases = [
+      {
+        name: "ES module import alias",
+        source: `\nimport { exec as run } from "node:child_process";\nrun("echo unsafe");\n`,
+      },
+      {
+        name: "CommonJS destructuring alias",
+        source: `\nconst { spawn: launch } = require("child_process");\nlaunch("node", ["unsafe.js"]);\n`,
+      },
+      {
+        name: "Unicode import alias",
+        source: `\nimport { exec as 运行 } from "node:child_process";\n运行("echo unsafe");\n`,
+      },
+      {
+        name: "CommonJS property extraction",
+        source: `\nconst run = require("node:child_process").exec;\nrun("echo unsafe");\n`,
+      },
+      {
+        name: "CommonJS computed property extraction",
+        source: `\nconst run = require("child_process")["exec"];\nrun("echo unsafe");\n`,
+        expectedLine: 3,
+      },
+      {
+        name: "ES module namespace property extraction",
+        source: `\nimport * as childProcess from "node:child_process";\nconst run = childProcess.exec;\nrun("echo unsafe");\n`,
+        expectedLine: 4,
+      },
+      {
+        name: "ES module default property extraction",
+        source: `\nimport childProcess from "node:child_process";\nconst run = childProcess.exec;\nrun("echo unsafe");\n`,
+        expectedLine: 4,
+      },
+      {
+        name: "ES module namespace destructuring",
+        source: `\nimport * as childProcess from "node:child_process";\nconst { exec: run } = childProcess;\nrun("echo unsafe");\n`,
+        expectedLine: 4,
+      },
+      {
+        name: "CommonJS alias with ambient require variable",
+        source: `\ndeclare const require: (id: string) => any;\nconst { exec: run } = require("child_process");\nrun("echo unsafe");\n`,
+        expectedLine: 4,
+      },
+      {
+        name: "CommonJS alias with global ambient require variable",
+        source: `\ndeclare global { const require: (id: string) => any; }\nexport {};\nconst { exec: run } = require("child_process");\nrun("echo unsafe");\n`,
+        expectedLine: 5,
+      },
+      {
+        name: "CommonJS alias in an ambient module",
+        source: `\ndeclare module "runtime" {\n  const require: (id: string) => any;\n  const { exec: run } = require("child_process");\n  run("echo unsafe");\n}\n`,
+        expectedLine: 5,
+      },
+      {
+        name: "CommonJS property extraction through createRequire",
+        source: `\nimport { createRequire as makeRequire } from "node:module";\nconst require = makeRequire(import.meta.url);\nconst run = require("child_process").exec;\nrun("echo unsafe");\n`,
+        expectedLine: 5,
+      },
+      {
+        name: "ES module named default property extraction",
+        source: `\nimport { default as childProcess } from "node:child_process";\nconst run = childProcess.exec;\nrun("echo unsafe");\n`,
+        expectedLine: 4,
+      },
+      {
+        name: "CommonJS alias through a local loader reference",
+        source: `\nconst require = process.mainModule.require;\nconst { exec: run } = require("child_process");\nrun("echo unsafe");\n`,
+        expectedLine: 4,
+      },
+    ];
+
+    for (const testCase of cases) {
+      runSyncNamedCase(testCase.name, () => {
+        const findings = scanSource(testCase.source, "plugin.ts").filter(
+          (candidate) => candidate.ruleId === "dangerous-exec",
+        );
+
+        expect(findings.map((finding) => finding.line)).toEqual([testCase.expectedLine ?? 3]);
+      });
+    }
+  });
+
+  it("detects aliased calls through transparent expression wrappers", () => {
+    const source = `\nimport { exec as run } from "node:child_process";\n(run)("echo unsafe");\nnew (run)("echo unsafe");\n(run as typeof run)("echo unsafe");\nrun!("echo unsafe");\n`;
+
+    const findings = scanSource(source, "plugin.ts").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([3, 4, 5, 6]);
+  });
+
+  it("detects aliased child_process calls in proposal code fences", () => {
+    const source = [
+      "# Proposed implementation",
+      "",
+      '```ts title="example"',
+      'import { exec as run } from "node:child_process";',
+      'run("echo unsafe");',
+      "```",
+    ].join("\n");
+
+    const findings = scanSource(source, "PROPOSAL.md").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([5]);
+  });
+
+  it("respects longer proposal code fences containing shorter fence runs", () => {
+    const source = [
+      "````ts",
+      'const nestedFence = "```";',
+      'import { exec as run } from "node:child_process";',
+      'run("echo unsafe");',
+      "````",
+    ].join("\n");
+
+    const findings = scanSource(source, "PROPOSAL.md").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([4]);
+  });
+
+  it("does not trust proposal fence language labels", () => {
+    const source = [
+      "```python",
+      'import { exec as run } from "node:child_process";',
+      'run("echo unsafe");',
+      "```",
+    ].join("\n");
+
+    const findings = scanSource(source, "PROPOSAL.md").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([3]);
+  });
+
+  it("detects proposal aliases in indented code outside fenced blocks", () => {
+    const source = [
+      "```text",
+      "An unrelated example.",
+      "```",
+      "",
+      '    import { exec as run } from "node:child_process";',
+      '    run("echo unsafe");',
+    ].join("\n");
+
+    const findings = scanSource(source, "PROPOSAL.md").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([6]);
+  });
+
+  it("does not share child_process aliases across proposal fragments", () => {
+    const source = [
+      "```ts",
+      'import { exec as run } from "node:child_process";',
+      "```",
+      "",
+      "```ts",
+      'function run() { return "safe"; }',
+      "run();",
+      "```",
+    ].join("\n");
+
+    const findings = scanSource(source, "PROPOSAL.md");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("does not report calls to a lexically shadowed alias", () => {
+    const source = `
+import { exec as run } from "node:child_process";
+{
+  const run = () => "safe";
+  run();
+}
+`;
+
+    const findings = scanSource(source, "plugin.ts");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("does not derive property aliases from a shadowed namespace import", () => {
+    const source = `
+import * as childProcess from "node:child_process";
+{
+  const childProcess = { exec: () => "safe" };
+  const run = childProcess.exec;
+  run();
+}
+`;
+
+    const findings = scanSource(source, "plugin.ts");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("does not derive child_process aliases from a shadowed require", () => {
+    const source = `const require = () => ({ exec: () => "safe" });\nconst run = require("node:child_process").exec;\nrun();`;
+
+    const findings = scanSource(source, "plugin.ts");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("detects aliases inside executable template expressions", () => {
+    const source = [
+      "",
+      "const value = `${(() => {",
+      '  const { exec: run } = require("child_process");',
+      '  return run("echo unsafe");',
+      "})()}`;",
+      "",
+    ].join("\n");
+
+    const findings = scanSource(source, "plugin.ts").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([4]);
+  });
+
+  it("detects aliased child_process functions invoked with new", () => {
+    const source = `
+import { exec as run } from "node:child_process";
+new run("echo unsafe");
+`;
+
+    const findings = scanSource(source, "plugin.ts").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([3]);
+  });
+
   it("bounds dense line-rule findings and reports truncation", () => {
     const source = [
       `import { spawn } from "node:child_process";`,
@@ -309,6 +545,117 @@ import type { ExecOptions } from "child_process";
 const options: ExecOptions = {};
 const match = /^keychain:(.+)$/.exec(value);
 `;
+    const findings = scanSource(source, "plugin.ts");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("does not treat member calls as child_process alias calls", () => {
+    const source = `
+import { exec as run } from "node:child_process";
+const worker = getWorker();
+worker.run();
+`;
+    const findings = scanSource(source, "plugin.ts");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("does not treat commented child_process calls as executable", () => {
+    const source = `
+import { exec, spawn as launch } from "node:child_process";
+// exec("echo unsafe");
+/*
+launch("node", ["unsafe.js"]);
+*/
+`;
+    const findings = scanSource(source, "plugin.ts");
+    expectRulePresence(findings, "dangerous-exec", false);
+  });
+
+  it("keeps alias calls after comment markers inside string literals", () => {
+    const source = `
+import { exec as run, spawn as launch } from "node:child_process";
+const url = "https://example.com";
+const marker = "/* retained */";
+run("echo unsafe");
+launch("node", ["unsafe.js"]);
+`;
+    const findings = scanSource(source, "plugin.ts").filter(
+      (candidate) => candidate.ruleId === "dangerous-exec",
+    );
+
+    expect(findings.map((finding) => finding.line)).toEqual([5, 6]);
+  });
+
+  it("does not derive child_process aliases from literal text", () => {
+    const cases = [
+      {
+        name: "single-quoted string",
+        source: `
+const example = 'import { exec as run } from "child_process"';
+function run() { return "safe"; }
+run();
+`,
+      },
+      {
+        name: "template literal",
+        source: `
+const example = \`const { spawn: launch } = require("child_process");\`;
+function launch() { return "safe"; }
+launch();
+`,
+      },
+      {
+        name: "regular expression literal",
+        source: `
+const example = /import { exec as run } from "child_process"/;
+function run() { return "safe"; }
+run();
+`,
+      },
+    ];
+
+    for (const testCase of cases) {
+      runSyncNamedCase(testCase.name, () => {
+        const findings = scanSource(testCase.source, "plugin.ts");
+        expectRulePresence(findings, "dangerous-exec", false);
+      });
+    }
+  });
+
+  it("does not report alias-shaped calls inside literal text", () => {
+    const cases = [
+      {
+        name: "single-quoted string",
+        literal: `const docs = 'run("example")';`,
+      },
+      {
+        name: "plain template literal",
+        literal: 'const docs = `run("example")`;',
+      },
+      {
+        name: "regular expression literal",
+        literal: `const docs = /run("example")/;`,
+      },
+    ];
+
+    for (const testCase of cases) {
+      runSyncNamedCase(testCase.name, () => {
+        const source = ['import { exec as run } from "node:child_process";', testCase.literal].join(
+          "\n",
+        );
+        const findings = scanSource(source, "plugin.ts");
+        expectRulePresence(findings, "dangerous-exec", false);
+      });
+    }
+  });
+
+  it("does not treat a Unicode alias as a substring of another identifier", () => {
+    const source = `
+import { exec as 运行 } from "node:child_process";
+function 前运行() { return "safe"; }
+前运行();
+`;
+
     const findings = scanSource(source, "plugin.ts");
     expectRulePresence(findings, "dangerous-exec", false);
   });
