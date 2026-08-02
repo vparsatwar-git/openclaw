@@ -118,6 +118,7 @@ export async function handleAssistantFailover(params: {
   const timeoutFailure = terminal.timedOut;
   const isOrdinaryTimeoutFailure = (failureReason: AuthProfileFailureReason | null): boolean =>
     timeoutFailure &&
+    !terminal.timedOutByRunBudget &&
     (params.failoverReason == null || params.failoverReason === "timeout") &&
     (failureReason == null || failureReason === "timeout");
   const sameModelTimeoutRetry = (): AssistantFailoverOutcome => {

@@ -169,6 +169,26 @@ describe("handleAssistantFailover", () => {
       );
     });
 
+    it("does not retry after the run budget expires", async () => {
+      const warn = vi.fn();
+
+      const outcome = await handleAssistantFailover(
+        makeParams({
+          initialDecision: { action: "surface_error", reason: null },
+          terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
+          failoverFailure: false,
+          failoverReason: null,
+          allowSameModelTimeoutRetry: true,
+          assistantProfileFailureReason: null,
+          billingFailure: false,
+          warn,
+        }),
+      );
+
+      expect(outcome.action).toBe("continue_normal");
+      expect(warn).not.toHaveBeenCalled();
+    });
+
     it("does not spend the timeout retry on rate-limit failures", async () => {
       const advanceAuthProfile = vi.fn(async () => true);
       const outcome = await handleAssistantFailover(
