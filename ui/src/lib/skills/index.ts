@@ -213,9 +213,15 @@ function skillsAgentParams(agentId: string | null | undefined): { agentId?: stri
   return normalized ? { agentId: normalized } : {};
 }
 
+const fmtErr = (err: unknown) => formatErrorMessage(err, { redact: redactToolDetail });
+
 function stateSkillsAgentParams(state: Pick<SkillsState, "skillsAgentId">): { agentId?: string } {
   const agentId = state.skillsAgentId?.trim();
   return agentId ? { agentId } : {};
+}
+
+function buildClawHubRef(slug: string, ownerHandle?: string | null) {
+  return { slug, ...(ownerHandle ? { ownerHandle } : {}) };
 }
 
 export async function loadSkillStatusReport(
@@ -344,7 +350,7 @@ export async function loadSkills(
     if (!isCurrent()) {
       return;
     }
-    state.skillsError = formatErrorMessage(err, { redact: redactToolDetail });
+    state.skillsError = fmtErr(err);
   } finally {
     // A transient disconnect invalidates the result, not this invocation's
     // loading ownership. Source/scope identity still protects newer loads.
@@ -457,7 +463,7 @@ export async function loadSkillCard(state: SkillsState, skillKey: string) {
     if (isSkillsAgentScopeCurrent(state, agentScope)) {
       state.skillCardErrors = {
         ...state.skillCardErrors,
-        [skillKey]: formatErrorMessage(err, { redact: redactToolDetail }),
+        [skillKey]: fmtErr(err),
       };
     }
   } finally {
@@ -501,7 +507,7 @@ async function loadClawHubSecurityVerdicts(state: SkillsState, report: SkillStat
       return;
     }
     state.clawhubVerdicts = {};
-    state.clawhubVerdictsError = formatErrorMessage(err, { redact: redactToolDetail });
+    state.clawhubVerdictsError = fmtErr(err);
   } finally {
     if (isSkillsAgentScopeCurrent(state, agentScope)) {
       state.clawhubVerdictsLoading = false;
@@ -554,7 +560,7 @@ async function runSkillMutation(
     ) {
       return;
     }
-    const message = formatErrorMessage(err, { redact: redactToolDetail });
+    const message = fmtErr(err);
     state.skillsError = message;
     setSkillMessage(state, skillKey, {
       kind: "error",
@@ -656,16 +662,12 @@ export async function loadClawHubDetail(
       state.client === client &&
       slug === state.clawhubDetailSlug &&
       isSkillsAgentScopeCurrent(state, agentScope),
-    () =>
-      client.request<ClawHubSkillDetail>("skills.detail", {
-        slug,
-        ...(ownerHandle ? { ownerHandle } : {}),
-      }),
+    () => client.request<ClawHubSkillDetail>("skills.detail", buildClawHubRef(slug, ownerHandle)),
     (res) => {
       state.clawhubDetail = res ?? null;
     },
     (err) => {
-      state.clawhubDetailError = formatErrorMessage(err, { redact: redactToolDetail });
+      state.clawhubDetailError = fmtErr(err);
     },
     () => {
       state.clawhubDetailLoading = false;
@@ -699,8 +701,7 @@ export async function installFromClawHub(
     const result = await client.request<{ message?: string; warning?: string }>("skills.install", {
       ...stateSkillsAgentParams(state),
       source: "clawhub",
-      slug,
-      ...(ownerHandle ? { ownerHandle } : {}),
+      ...buildClawHubRef(slug, ownerHandle),
       ...(version ? { version } : {}),
       ...(acknowledgeClawHubRisk ? { acknowledgeClawHubRisk: true } : {}),
     });
@@ -733,10 +734,7 @@ export async function installFromClawHub(
         kind: "error",
         text: needsAcknowledgement
           ? formatClawHubAcknowledgementMessage(trustDetails?.warning)
-          : formatClawHubInstallMessage(
-              formatErrorMessage(err, { redact: redactToolDetail }),
-              trustDetails?.warning,
-            ),
+          : formatClawHubInstallMessage(fmtErr(err), trustDetails?.warning),
         ...(needsAcknowledgement ? { acknowledgeSlug: slug } : {}),
         ...(needsAcknowledgement && trustDetails?.version
           ? { acknowledgeVersion: trustDetails.version }
