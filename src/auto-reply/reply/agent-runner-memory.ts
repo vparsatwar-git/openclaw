@@ -365,17 +365,8 @@ const TRANSCRIPT_OUTPUT_READ_BUFFER_TOKENS = 8192;
 const SQLITE_USAGE_TAIL_MAX_EVENTS = 512;
 const FALLBACK_TRANSCRIPT_BYTES_PER_TOKEN = 4;
 // A byte-triggered compaction can leave the successor transcript above the
-// configured threshold. Retry only after material growth instead of compacting
-// again on every turn.
-const TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_BYTES = 1024 * 1024;
-const TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_RATIO = 0.1;
-
-function resolveTranscriptBytesCompactionRetryAfterBytes(previousBytes: number): number {
-  return Math.max(
-    previousBytes + TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_BYTES,
-    Math.ceil(previousBytes * (1 + TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_RATIO)),
-  );
-}
+// configured threshold. Suppress only an identical no-growth retry; any later
+// transcript growth must preserve the configured threshold semantics.
 
 function shouldSuppressTranscriptBytesCompactionRetry(params: {
   entry: SessionEntry;
@@ -407,9 +398,7 @@ function shouldSuppressTranscriptBytesCompactionRetry(params: {
     return false;
   }
 
-  return (
-    params.activeTranscriptBytes < resolveTranscriptBytesCompactionRetryAfterBytes(previousBytes)
-  );
+  return params.activeTranscriptBytes <= previousBytes;
 }
 
 function deriveTranscriptUsageSnapshot(

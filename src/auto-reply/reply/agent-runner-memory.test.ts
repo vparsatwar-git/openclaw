@@ -2815,7 +2815,7 @@ describe("runMemoryFlushIfNeeded", () => {
     await replaceSqliteTranscriptEvents(scope, [
       { message: { role: "user", content: "x".repeat(256) }, type: "message" },
     ]);
-    const byteSize = readTranscriptStatsSync(scope).sizeBytes;
+    const byteSize = readSessionTranscriptActiveStats(scope).sizeBytes;
     const sessionEntry: SessionEntry = {
       sessionId: "session",
       updatedAt: Date.now(),
@@ -2842,6 +2842,48 @@ describe("runMemoryFlushIfNeeded", () => {
 
     expect(entry).toBe(sessionEntry);
     expect(compactEmbeddedAgentSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("retries byte compaction after any active SQLite transcript growth", async () => {
+    const storePath = path.join(rootDir, "sqlite-byte-growth-retry.json");
+    const sessionKey = "agent:main:main";
+    const scope = { agentId: "main", sessionId: "session", sessionKey, storePath };
+    await upsertSessionEntry(scope, { sessionId: "session", updatedAt: 10 });
+    await replaceSqliteTranscriptEvents(scope, [
+      { message: { role: "user", content: "x".repeat(256) }, type: "message" },
+    ]);
+    const previousBytes = readSessionTranscriptActiveStats(scope).sizeBytes;
+    await replaceSqliteTranscriptEvents(scope, [
+      { message: { role: "user", content: "x".repeat(257) }, type: "message" },
+    ]);
+    expect(readSessionTranscriptActiveStats(scope).sizeBytes).toBeGreaterThan(previousBytes);
+
+    const sessionEntry: SessionEntry = {
+      sessionId: "session",
+      updatedAt: Date.now(),
+      totalTokens: 10,
+      totalTokensFresh: true,
+      compactionCount: 1,
+      transcriptBytesCompactionBytes: previousBytes,
+      transcriptBytesCompactionThreshold: 10,
+      transcriptBytesCompactionSessionId: "session",
+    };
+
+    const entry = await runPreflightCompactionIfNeeded({
+      cfg: { agents: { defaults: { compaction: { maxActiveTranscriptBytes: "10b" } } } },
+      followupRun: createTestFollowupRun({ sessionId: "session", sessionKey }),
+      defaultModel: "anthropic/claude-opus-4-6",
+      agentCfgContextTokens: 100_000,
+      sessionEntry,
+      sessionStore: { [sessionKey]: sessionEntry },
+      sessionKey,
+      storePath,
+      isHeartbeat: false,
+      replyOperation: createReplyOperation(),
+    });
+
+    expect(entry?.compactionCount).toBe(2);
+    expect(compactEmbeddedAgentSessionMock).toHaveBeenCalledOnce();
   });
 
   it("records the rotated SQLite successor size instead of the predecessor size", async () => {
