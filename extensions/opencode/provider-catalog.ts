@@ -201,7 +201,7 @@ function normalizeOpencodeModelId(modelId: string | undefined): string | undefin
 }
 
 export function resolveOpencodeZenSyntheticAuth(params: {
-  modelId: string | undefined;
+  modelId?: string;
   providerConfig?: ModelProviderConfig;
 }) {
   const normalizedModelId = normalizeOpencodeModelId(params.modelId);
