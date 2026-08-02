@@ -73,24 +73,15 @@ import {
   SKILL_PROPOSAL_RESPONSE_HANDLED,
   type ResolvedSkillsWorkspace,
 } from "./skills-workspace-handler.js";
-import type {
-  GatewayRequestHandlerOptions,
-  GatewayRequestHandlers,
-  RespondFn,
-} from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 type ClawHubInstallResult = Awaited<ReturnType<typeof installSkillFromClawHub>>;
 type ClawHubInstallParams = Parameters<typeof installSkillFromClawHub>[0];
 
-const clawHubInstallsInFlight = new Map<
-  string,
-  Promise<ClawHubInstallResult>
->();
+const clawHubInstallsInFlight = new Map<string, Promise<ClawHubInstallResult>>();
 
-function installClawHubSkillDeduped(
-  params: ClawHubInstallParams,
-): Promise<ClawHubInstallResult> {
+function installClawHubSkillDeduped(params: ClawHubInstallParams): Promise<ClawHubInstallResult> {
   // A WebSocket can disappear after the request reached the Gateway. Keep one
   // exact install per workspace in flight so a reconnect can safely reattach.
   const key = JSON.stringify([
@@ -117,9 +108,7 @@ function installClawHubSkillDeduped(
   return install;
 }
 
-function buildRemoteAwareWorkspaceSkillStatus(
-  resolved: ResolvedSkillsWorkspace,
-) {
+function buildRemoteAwareWorkspaceSkillStatus(resolved: ResolvedSkillsWorkspace) {
   // Remote skill availability depends on the agent's executable-node surface,
   // not only the workspace contents, so status reports include live eligibility.
   const nodeSkills = resolveNodeExecEligibility({
@@ -139,16 +128,10 @@ function buildRemoteAwareWorkspaceSkillStatus(
 }
 
 function respondSkillWorkshopError(respond: RespondFn, err: unknown) {
-  respond(
-    false,
-    undefined,
-    errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(err)),
-  );
+  respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(err)));
 }
 
-function collectClawHubTrustWarnings(
-  results: Array<{ warning?: string }>,
-): string[] {
+function collectClawHubTrustWarnings(results: Array<{ warning?: string }>): string[] {
   return results
     .map((result) => normalizeOptionalString(result.warning))
     .filter((warning): warning is string => Boolean(warning));
@@ -215,14 +198,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
   ...skillsUploadHandlers,
   ...skillProposalHistoryHandlers,
   "skills.status": ({ params, respond, context }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsStatusParams,
-        "skills.status",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsStatusParams, "skills.status", respond)) {
       return;
     }
     const resolved = resolveSkillsAgentWorkspace(params, context);
@@ -253,36 +229,17 @@ export const skillsHandlers: GatewayRequestHandlers = {
       const report = buildRemoteAwareWorkspaceSkillStatus(resolved);
       const targets = collectClawHubVerdictTargets(report);
       if (targets.length === 0) {
-        respond(
-          true,
-          { schema: "openclaw.skills.security-verdicts.v1", items: [] },
-          undefined,
-        );
+        respond(true, { schema: "openclaw.skills.security-verdicts.v1", items: [] }, undefined);
         return;
       }
       const items = await fetchOpenClawSkillSecurityVerdicts(targets);
-      respond(
-        true,
-        { schema: "openclaw.skills.security-verdicts.v1", items },
-        undefined,
-      );
+      respond(true, { schema: "openclaw.skills.security-verdicts.v1", items }, undefined);
     } catch (err) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)),
-      );
+      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)));
     }
   },
   "skills.skillCard": ({ params, respond, context }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsSkillCardParams,
-        "skills.skillCard",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsSkillCardParams, "skills.skillCard", respond)) {
       return;
     }
     const resolved = resolveSkillsAgentWorkspace(params, context);
@@ -294,17 +251,12 @@ export const skillsHandlers: GatewayRequestHandlers = {
       config: resolved.cfg,
       agentId: resolved.agentId,
     });
-    const skill = report.skills.find(
-      (candidate) => candidate.skillKey === params.skillKey,
-    );
+    const skill = report.skills.find((candidate) => candidate.skillKey === params.skillKey);
     if (!skill?.skillCard) {
       respond(
         false,
         undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          `skill card not found for ${params.skillKey}`,
-        ),
+        errorShape(ErrorCodes.INVALID_REQUEST, `skill card not found for ${params.skillKey}`),
       );
       return;
     }
@@ -313,10 +265,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
       respond(
         false,
         undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          `skill card not readable for ${params.skillKey}`,
-        ),
+        errorShape(ErrorCodes.INVALID_REQUEST, `skill card not readable for ${params.skillKey}`),
       );
       return;
     }
@@ -333,14 +282,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
     );
   },
   "skills.bins": ({ params, respond, context }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsBinsParams,
-        "skills.bins",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsBinsParams, "skills.bins", respond)) {
       return;
     }
     const cfg = context.getRuntimeConfig();
@@ -355,14 +297,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
     respond(true, { bins: [...bins].toSorted() }, undefined);
   },
   "skills.search": async ({ params, respond }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsSearchParams,
-        "skills.search",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsSearchParams, "skills.search", respond)) {
       return;
     }
     try {
@@ -372,22 +307,11 @@ export const skillsHandlers: GatewayRequestHandlers = {
       });
       respond(true, { results }, undefined);
     } catch (err) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)),
-      );
+      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)));
     }
   },
   "skills.detail": async ({ params, respond }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsDetailParams,
-        "skills.detail",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsDetailParams, "skills.detail", respond)) {
       return;
     }
     try {
@@ -397,11 +321,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
       });
       respond(true, detail, undefined);
     } catch (err) {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)),
-      );
+      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)));
     }
   },
   "skills.curator.status": async ({ params, respond }) => {
@@ -419,12 +339,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
   },
   "skills.curator.pin": async ({ params, respond }) => {
     if (
-      !assertValidParams(
-        params,
-        validateSkillsCuratorActionParams,
-        "skills.curator.pin",
-        respond,
-      )
+      !assertValidParams(params, validateSkillsCuratorActionParams, "skills.curator.pin", respond)
     ) {
       return;
     }
@@ -436,12 +351,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
   },
   "skills.curator.unpin": async ({ params, respond }) => {
     if (
-      !assertValidParams(
-        params,
-        validateSkillsCuratorActionParams,
-        "skills.curator.unpin",
-        respond,
-      )
+      !assertValidParams(params, validateSkillsCuratorActionParams, "skills.curator.unpin", respond)
     ) {
       return;
     }
@@ -666,8 +576,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
         }
         await forwardSkillWorkshopRevisionToChatSend(opts, {
           agentId: resolved.agentId,
-          expectedRevisionHash:
-            parsedParams.expectedRevisionHash ?? proposal.revisionHash,
+          expectedRevisionHash: parsedParams.expectedRevisionHash ?? proposal.revisionHash,
           idempotencyKey: parsedParams.idempotencyKey,
           instructions: parsedParams.instructions,
           proposal,
@@ -740,14 +649,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
     });
   },
   "skills.install": async ({ params, respond, context }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsInstallParams,
-        "skills.install",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsInstallParams, "skills.install", respond)) {
       return;
     }
     const resolved = resolveSkillsAgentWorkspace(params, context);
@@ -759,12 +661,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
     const workspaceDirRaw = resolved.workspaceDir;
     // Skill installs are intentionally routed by source; each source owns its
     // validation, provenance checks, and result payload shape.
-    if (
-      params &&
-      typeof params === "object" &&
-      "source" in params &&
-      params.source === "clawhub"
-    ) {
+    if (params && typeof params === "object" && "source" in params && params.source === "clawhub") {
       const p = params as {
         source: "clawhub";
         slug: string;
@@ -783,9 +680,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
         logger: context.logGateway,
         config: cfg,
       });
-      const errorDetails = result.ok
-        ? undefined
-        : buildClawHubTrustErrorDetails(result);
+      const errorDetails = result.ok ? undefined : buildClawHubTrustErrorDetails(result);
       respond(
         result.ok,
         result.ok
@@ -811,12 +706,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    if (
-      params &&
-      typeof params === "object" &&
-      "source" in params &&
-      params.source === "upload"
-    ) {
+    if (params && typeof params === "object" && "source" in params && params.source === "upload") {
       const p = params as {
         source: "upload";
         uploadId: string;
@@ -868,28 +758,14 @@ export const skillsHandlers: GatewayRequestHandlers = {
     respond(
       result.ok,
       result,
-      result.ok
-        ? undefined
-        : errorShape(ErrorCodes.UNAVAILABLE, result.message),
+      result.ok ? undefined : errorShape(ErrorCodes.UNAVAILABLE, result.message),
     );
   },
   "skills.update": async ({ params, respond, context }) => {
-    if (
-      !assertValidParams(
-        params,
-        validateSkillsUpdateParams,
-        "skills.update",
-        respond,
-      )
-    ) {
+    if (!assertValidParams(params, validateSkillsUpdateParams, "skills.update", respond)) {
       return;
     }
-    if (
-      params &&
-      typeof params === "object" &&
-      "source" in params &&
-      params.source === "clawhub"
-    ) {
+    if (params && typeof params === "object" && "source" in params && params.source === "clawhub") {
       const p = params as {
         source: "clawhub";
         slug?: string;
@@ -900,10 +776,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
         respond(
           false,
           undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            'clawhub skills.update requires "slug" or "all"',
-          ),
+          errorShape(ErrorCodes.INVALID_REQUEST, 'clawhub skills.update requires "slug" or "all"'),
         );
         return;
       }
@@ -944,16 +817,12 @@ export const skillsHandlers: GatewayRequestHandlers = {
         },
         errors.length === 0
           ? undefined
-          : errorShape(
-              ErrorCodes.UNAVAILABLE,
-              errors.map((result) => result.error).join("; "),
-              {
-                details: {
-                  results,
-                  ...(warnings.length > 0 ? { warnings } : {}),
-                },
+          : errorShape(ErrorCodes.UNAVAILABLE, errors.map((result) => result.error).join("; "), {
+              details: {
+                results,
+                ...(warnings.length > 0 ? { warnings } : {}),
               },
-            ),
+            }),
       );
       return;
     }

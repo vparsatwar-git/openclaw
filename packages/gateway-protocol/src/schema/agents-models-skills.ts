@@ -16,9 +16,7 @@ import { NonEmptyString } from "./primitives.js";
 /** Model option shown in selectors and model catalog results. */
 const GatewayAgentRuntimeSchema = closedObject({
   id: NonEmptyString,
-  fallback: Type.Optional(
-    Type.Union([Type.Literal("openclaw"), Type.Literal("none")]),
-  ),
+  fallback: Type.Optional(Type.Union([Type.Literal("openclaw"), Type.Literal("none")])),
   source: Type.Union([
     Type.Literal("env"),
     Type.Literal("agent"),
@@ -56,10 +54,7 @@ export const ModelChoiceSchema = closedObject({
 });
 
 /** Semantic owner of an agent roster entry. */
-export const AgentKindSchema = Type.Union([
-  Type.Literal("agent"),
-  Type.Literal("system"),
-]);
+export const AgentKindSchema = Type.Union([Type.Literal("agent"), Type.Literal("system")]);
 
 /** Condensed agent record returned by list APIs. */
 export const AgentSummarySchema = closedObject({
@@ -455,9 +450,7 @@ export const SkillsDetailResultSchema = closedObject({
     Type.Union([
       closedObject({
         os: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])),
-        systems: Type.Optional(
-          Type.Union([Type.Array(Type.String()), Type.Null()]),
-        ),
+        systems: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])),
       }),
       Type.Null(),
     ]),
@@ -492,9 +485,7 @@ export const SkillsSecurityVerdictsResultSchema = closedObject({
       version: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
       displayName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       publisherHandle: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-      publisherDisplayName: Type.Optional(
-        Type.Union([Type.String(), Type.Null()]),
-      ),
+      publisherDisplayName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       createdAt: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
       checkedAt: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
       skillUrl: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -534,10 +525,7 @@ const SkillProposalStatusSchema = Type.Union([
   Type.Literal("stale"),
 ]);
 /** Skill proposal operation type: new skill or update to an existing skill. */
-const SkillProposalKindSchema = Type.Union([
-  Type.Literal("create"),
-  Type.Literal("update"),
-]);
+const SkillProposalKindSchema = Type.Union([Type.Literal("create"), Type.Literal("update")]);
 /** Scan state for proposed skill content before it can be applied. */
 const SkillProposalScanStateSchema = Type.Union([
   Type.Literal("pending"),
@@ -572,11 +560,7 @@ const SkillProposalSupportFileSchema = closedObject({
 /** One static-scan finding against proposed skill content. */
 const SkillProposalFindingSchema = closedObject({
   ruleId: NonEmptyString,
-  severity: Type.Union([
-    Type.Literal("info"),
-    Type.Literal("warn"),
-    Type.Literal("critical"),
-  ]),
+  severity: Type.Union([Type.Literal("info"), Type.Literal("warn"), Type.Literal("critical")]),
   file: NonEmptyString,
   line: Type.Integer({ minimum: 1 }),
   message: NonEmptyString,
@@ -613,11 +597,7 @@ const SkillProposalOriginSchema = closedObject({
 
 const SkillProposalEvaluationFindingSchema = closedObject({
   ruleId: Type.String({ minLength: 1, maxLength: 256 }),
-  severity: Type.Union([
-    Type.Literal("info"),
-    Type.Literal("warn"),
-    Type.Literal("critical"),
-  ]),
+  severity: Type.Union([Type.Literal("info"), Type.Literal("warn"), Type.Literal("critical")]),
   message: Type.String({ minLength: 1, maxLength: 4_000 }),
   file: Type.Optional(Type.String({ minLength: 1, maxLength: 1_024 })),
   line: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -625,33 +605,21 @@ const SkillProposalEvaluationFindingSchema = closedObject({
 
 const SkillProposalEvaluationResultSchema = closedObject({
   summary: Type.Optional(Type.String({ maxLength: 8_000 })),
-  findings: Type.Optional(
-    Type.Array(SkillProposalEvaluationFindingSchema, { maxItems: 200 }),
-  ),
+  findings: Type.Optional(Type.Array(SkillProposalEvaluationFindingSchema, { maxItems: 200 })),
   metrics: Type.Optional(
     Type.Record(
       Type.String(),
-      Type.Union([
-        Type.String({ maxLength: 4_000 }),
-        Type.Number(),
-        Type.Boolean(),
-      ]),
+      Type.Union([Type.String({ maxLength: 4_000 }), Type.Number(), Type.Boolean()]),
       {
         maxProperties: 64,
         propertyNames: Type.String({ minLength: 1, maxLength: 128 }),
       },
     ),
   ),
-  evaluatorVersion: Type.Optional(
-    Type.String({ minLength: 1, maxLength: 128 }),
-  ),
+  evaluatorVersion: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   mode: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   decision: Type.Optional(
-    Type.Union([
-      Type.Literal("pass"),
-      Type.Literal("revise"),
-      Type.Literal("block"),
-    ]),
+    Type.Union([Type.Literal("pass"), Type.Literal("revise"), Type.Literal("block")]),
   ),
   decisionReason: Type.Optional(Type.String({ maxLength: 2_000 })),
 });
@@ -707,9 +675,7 @@ const SkillProposalRecordSchema = closedObject({
   proposedVersion: NonEmptyString,
   draftFile: Type.Literal("PROPOSAL.md"),
   draftHash: NonEmptyString,
-  supportFiles: Type.Optional(
-    Type.Array(SkillProposalSupportFileSchema, { maxItems: 64 }),
-  ),
+  supportFiles: Type.Optional(Type.Array(SkillProposalSupportFileSchema, { maxItems: 64 })),
   target: SkillProposalTargetSchema,
   scan: SkillProposalScanSchema,
   goal: Type.Optional(Type.String()),
@@ -759,9 +725,7 @@ export const SkillsProposalInspectResultSchema = closedObject({
   record: SkillProposalRecordSchema,
   revisionHash: Type.Optional(Sha256String),
   content: Type.String(),
-  supportFiles: Type.Optional(
-    Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 }),
-  ),
+  supportFiles: Type.Optional(Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 })),
 });
 
 /** Creates a proposal for a new skill. */
@@ -770,9 +734,7 @@ export const SkillsProposalCreateParamsSchema = closedObject({
   name: NonEmptyString,
   description: NonEmptyString,
   content: SkillProposalContentString,
-  supportFiles: Type.Optional(
-    Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 }),
-  ),
+  supportFiles: Type.Optional(Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 })),
   goal: Type.Optional(Type.String()),
   evidence: Type.Optional(Type.String()),
 });
@@ -783,9 +745,7 @@ export const SkillsProposalUpdateParamsSchema = closedObject({
   skillName: NonEmptyString,
   description: Type.Optional(NonEmptyString),
   content: SkillProposalContentString,
-  supportFiles: Type.Optional(
-    Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 }),
-  ),
+  supportFiles: Type.Optional(Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 })),
   goal: Type.Optional(Type.String()),
   evidence: Type.Optional(Type.String()),
 });
@@ -797,9 +757,7 @@ export const SkillsProposalReviseParamsSchema = closedObject({
   expectedRevisionHash: Type.Optional(Sha256String),
   correlationId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
   content: Type.Optional(SkillProposalContentString),
-  supportFiles: Type.Optional(
-    Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 }),
-  ),
+  supportFiles: Type.Optional(Type.Array(SkillProposalSupportFileInputSchema, { maxItems: 64 })),
   description: Type.Optional(NonEmptyString),
   goal: Type.Optional(Type.String()),
   evidence: Type.Optional(Type.String()),
@@ -877,12 +835,7 @@ const SkillProposalLifecycleEventActorSchema = closedObject({
 
 const SkillProposalLifecycleEventPayloadSchema = Type.Record(
   Type.String(),
-  Type.Union([
-    Type.String({ maxLength: 4_000 }),
-    Type.Number(),
-    Type.Boolean(),
-    Type.Null(),
-  ]),
+  Type.Union([Type.String({ maxLength: 4_000 }), Type.Number(), Type.Boolean(), Type.Null()]),
   {
     maxProperties: 32,
     propertyNames: Type.String({ minLength: 1, maxLength: 80 }),
@@ -1022,11 +975,7 @@ export const ToolCatalogEntrySchema = closedObject({
   pluginId: Type.Optional(NonEmptyString),
   optional: Type.Optional(Type.Boolean()),
   risk: Type.Optional(
-    Type.Union([
-      Type.Literal("low"),
-      Type.Literal("medium"),
-      Type.Literal("high"),
-    ]),
+    Type.Union([Type.Literal("low"), Type.Literal("medium"), Type.Literal("high")]),
   ),
   tags: Type.Optional(Type.Array(NonEmptyString)),
   defaultProfiles: Type.Array(
@@ -1073,11 +1022,7 @@ export const ToolsEffectiveEntrySchema = closedObject({
   mcpToolName: Type.Optional(NonEmptyString),
   deniedBySession: Type.Optional(Type.Literal(true)),
   risk: Type.Optional(
-    Type.Union([
-      Type.Literal("low"),
-      Type.Literal("medium"),
-      Type.Literal("high"),
-    ]),
+    Type.Union([Type.Literal("low"), Type.Literal("medium"), Type.Literal("high")]),
   ),
   tags: Type.Optional(Type.Array(NonEmptyString)),
 });
@@ -1165,17 +1110,11 @@ export type AgentsListResult = Static<typeof AgentsListResultSchema>;
 export type ModelChoice = Static<typeof ModelChoiceSchema>;
 export type ModelsListParams = Static<typeof ModelsListParamsSchema>;
 export type ModelsListResult = Static<typeof ModelsListResultSchema>;
-export type ModelsAuthStatusParams = Static<
-  typeof ModelsAuthStatusParamsSchema
->;
-export type ModelsAuthLogoutParams = Static<
-  typeof ModelsAuthLogoutParamsSchema
->;
+export type ModelsAuthStatusParams = Static<typeof ModelsAuthStatusParamsSchema>;
+export type ModelsAuthLogoutParams = Static<typeof ModelsAuthLogoutParamsSchema>;
 export type AuthProbeStatus = Static<typeof AuthProbeStatusSchema>;
 export type ModelsProbeParams = Static<typeof ModelsProbeParamsSchema>;
-export type ModelsProbeTargetResult = Static<
-  typeof ModelsProbeTargetResultSchema
->;
+export type ModelsProbeTargetResult = Static<typeof ModelsProbeTargetResultSchema>;
 export type ModelsProbeResult = Static<typeof ModelsProbeResultSchema>;
 export type SkillsStatusParams = Static<typeof SkillsStatusParamsSchema>;
 export type ToolsCatalogParams = Static<typeof ToolsCatalogParamsSchema>;
@@ -1196,89 +1135,39 @@ export type SkillsSearchParams = Static<typeof SkillsSearchParamsSchema>;
 export type SkillsSearchResult = Static<typeof SkillsSearchResultSchema>;
 export type SkillsDetailParams = Static<typeof SkillsDetailParamsSchema>;
 export type SkillsDetailResult = Static<typeof SkillsDetailResultSchema>;
-export type SkillsProposalsListParams = Static<
-  typeof SkillsProposalsListParamsSchema
->;
-export type SkillsProposalsListResult = Static<
-  typeof SkillsProposalsListResultSchema
->;
-export type SkillsProposalInspectParams = Static<
-  typeof SkillsProposalInspectParamsSchema
->;
-export type SkillsProposalInspectResult = Static<
-  typeof SkillsProposalInspectResultSchema
->;
-export type SkillsProposalCreateParams = Static<
-  typeof SkillsProposalCreateParamsSchema
->;
-export type SkillsProposalUpdateParams = Static<
-  typeof SkillsProposalUpdateParamsSchema
->;
-export type SkillsProposalReviseParams = Static<
-  typeof SkillsProposalReviseParamsSchema
->;
+export type SkillsProposalsListParams = Static<typeof SkillsProposalsListParamsSchema>;
+export type SkillsProposalsListResult = Static<typeof SkillsProposalsListResultSchema>;
+export type SkillsProposalInspectParams = Static<typeof SkillsProposalInspectParamsSchema>;
+export type SkillsProposalInspectResult = Static<typeof SkillsProposalInspectResultSchema>;
+export type SkillsProposalCreateParams = Static<typeof SkillsProposalCreateParamsSchema>;
+export type SkillsProposalUpdateParams = Static<typeof SkillsProposalUpdateParamsSchema>;
+export type SkillsProposalReviseParams = Static<typeof SkillsProposalReviseParamsSchema>;
 export type SkillsProposalRequestRevisionParams = Static<
   typeof SkillsProposalRequestRevisionParamsSchema
 >;
 export type SkillsProposalRequestRevisionResult = Static<
   typeof SkillsProposalRequestRevisionResultSchema
 >;
-export type SkillsProposalActionParams = Static<
-  typeof SkillsProposalActionParamsSchema
->;
-export type SkillProposalEvaluation = Static<
-  typeof SkillProposalEvaluationSchema
->;
-export type SkillsProposalEvaluateParams = Static<
-  typeof SkillsProposalEvaluateParamsSchema
->;
-export type SkillsProposalEvaluateResult = Static<
-  typeof SkillsProposalEvaluateResultSchema
->;
-export type SkillProposalLifecycleEvent = Static<
-  typeof SkillProposalLifecycleEventSchema
->;
-export type SkillsProposalEventsListParams = Static<
-  typeof SkillsProposalEventsListParamsSchema
->;
-export type SkillsProposalEventsListResult = Static<
-  typeof SkillsProposalEventsListResultSchema
->;
-export type SkillsProposalApplyResult = Static<
-  typeof SkillsProposalApplyResultSchema
->;
-export type SkillsProposalRecordResult = Static<
-  typeof SkillsProposalRecordResultSchema
->;
-export type SkillsCuratorStatusParams = Static<
-  typeof SkillsCuratorStatusParamsSchema
->;
-export type SkillsCuratorStatusResult = Static<
-  typeof SkillsCuratorStatusResultSchema
->;
-export type SkillsCuratorActionParams = Static<
-  typeof SkillsCuratorActionParamsSchema
->;
-export type SkillsCuratorActionResult = Static<
-  typeof SkillsCuratorActionResultSchema
->;
-export type SkillsSecurityVerdictsParams = Static<
-  typeof SkillsSecurityVerdictsParamsSchema
->;
-export type SkillsSecurityVerdictsResult = Static<
-  typeof SkillsSecurityVerdictsResultSchema
->;
+export type SkillsProposalActionParams = Static<typeof SkillsProposalActionParamsSchema>;
+export type SkillProposalEvaluation = Static<typeof SkillProposalEvaluationSchema>;
+export type SkillsProposalEvaluateParams = Static<typeof SkillsProposalEvaluateParamsSchema>;
+export type SkillsProposalEvaluateResult = Static<typeof SkillsProposalEvaluateResultSchema>;
+export type SkillProposalLifecycleEvent = Static<typeof SkillProposalLifecycleEventSchema>;
+export type SkillsProposalEventsListParams = Static<typeof SkillsProposalEventsListParamsSchema>;
+export type SkillsProposalEventsListResult = Static<typeof SkillsProposalEventsListResultSchema>;
+export type SkillsProposalApplyResult = Static<typeof SkillsProposalApplyResultSchema>;
+export type SkillsProposalRecordResult = Static<typeof SkillsProposalRecordResultSchema>;
+export type SkillsCuratorStatusParams = Static<typeof SkillsCuratorStatusParamsSchema>;
+export type SkillsCuratorStatusResult = Static<typeof SkillsCuratorStatusResultSchema>;
+export type SkillsCuratorActionParams = Static<typeof SkillsCuratorActionParamsSchema>;
+export type SkillsCuratorActionResult = Static<typeof SkillsCuratorActionResultSchema>;
+export type SkillsSecurityVerdictsParams = Static<typeof SkillsSecurityVerdictsParamsSchema>;
+export type SkillsSecurityVerdictsResult = Static<typeof SkillsSecurityVerdictsResultSchema>;
 export type SkillsSkillCardParams = Static<typeof SkillsSkillCardParamsSchema>;
 export type SkillsSkillCardResult = Static<typeof SkillsSkillCardResultSchema>;
-export type SkillsUploadBeginParams = Static<
-  typeof SkillsUploadBeginParamsSchema
->;
-export type SkillsUploadChunkParams = Static<
-  typeof SkillsUploadChunkParamsSchema
->;
-export type SkillsUploadCommitParams = Static<
-  typeof SkillsUploadCommitParamsSchema
->;
+export type SkillsUploadBeginParams = Static<typeof SkillsUploadBeginParamsSchema>;
+export type SkillsUploadChunkParams = Static<typeof SkillsUploadChunkParamsSchema>;
+export type SkillsUploadCommitParams = Static<typeof SkillsUploadCommitParamsSchema>;
 export type SkillsInstallParams = Static<typeof SkillsInstallParamsSchema>;
 export type SkillsUpdateParams = Static<typeof SkillsUpdateParamsSchema>;
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

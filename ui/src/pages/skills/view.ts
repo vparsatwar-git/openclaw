@@ -6,11 +6,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import type {
-  AgentsListResult,
-  SkillStatusEntry,
-  SkillStatusReport,
-} from "../../api/types.ts";
+import type { AgentsListResult, SkillStatusEntry, SkillStatusReport } from "../../api/types.ts";
 import "../../components/agent-select-registration.ts";
 import { renderHubTabs } from "../../components/hub-tabs.ts";
 import { icons } from "../../components/icons.ts";
@@ -26,10 +22,7 @@ import {
   renderSettingsValue,
 } from "../../components/settings-ui.ts";
 import { t } from "../../i18n/index.ts";
-import {
-  listSelectableAgents,
-  normalizeAgentLabel,
-} from "../../lib/agents/display.ts";
+import { listSelectableAgents, normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { clampText } from "../../lib/format.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { groupSkills, type SkillGroup } from "../../lib/skills-grouping.ts";
@@ -128,10 +121,7 @@ const STATUS_TABS: StatusTabDef[] = [
   { id: "disabled", labelKey: "skillsPage.tabs.disabled" },
 ];
 
-function skillMatchesStatus(
-  skill: SkillStatusEntry,
-  status: SkillsStatusFilter,
-): boolean {
+function skillMatchesStatus(skill: SkillStatusEntry, status: SkillsStatusFilter): boolean {
   switch (status) {
     case "all":
       return true;
@@ -168,10 +158,7 @@ function skillAvailabilityStatus(skill: SkillStatusEntry): TemplateResult {
       });
 }
 
-function verdictForSkill(
-  skill: SkillStatusEntry,
-  verdicts: SkillsProps["clawhubVerdicts"],
-) {
+function verdictForSkill(skill: SkillStatusEntry, verdicts: SkillsProps["clawhubVerdicts"]) {
   const link = skill.clawhub;
   if (!link || link.status !== "linked" || !link.valid) {
     return null;
@@ -187,17 +174,13 @@ function verdictForSkill(
   );
 }
 
-function verdictLabel(
-  verdict: ClawHubSkillSecurityVerdict | null | undefined,
-): string {
+function verdictLabel(verdict: ClawHubSkillSecurityVerdict | null | undefined): string {
   if (!verdict) {
     return t("skillsPage.verdict.unavailable");
   }
   const status = verdict.securityStatus?.trim() || null;
   if (verdict.ok && verdict.decision === "pass") {
-    return status === "clean" || !status
-      ? t("skillsPage.verdict.clean")
-      : status;
+    return status === "clean" || !status ? t("skillsPage.verdict.clean") : status;
   }
   if (status === "pending" || status === "not-run") {
     return t("skillsPage.verdict.pending");
@@ -211,9 +194,7 @@ function verdictLabel(
   return t("skillsPage.verdict.unavailable");
 }
 
-function verdictChipClass(
-  verdict: ClawHubSkillSecurityVerdict | null | undefined,
-): string {
+function verdictChipClass(verdict: ClawHubSkillSecurityVerdict | null | undefined): string {
   if (!verdict) {
     return "chip-warn";
   }
@@ -242,9 +223,7 @@ function skillControlsLocked(props: SkillsProps): boolean {
 }
 
 function activeSkillMutation(props: SkillsProps, skillKey: string): boolean {
-  return (
-    props.operation?.kind === "skill" && props.operation.skillKey === skillKey
-  );
+  return props.operation?.kind === "skill" && props.operation.skillKey === skillKey;
 }
 
 function activeClawHubMutation(props: SkillsProps, slug: string): boolean {
@@ -293,23 +272,17 @@ export function renderSkills(props: SkillsProps) {
     ${renderSettingsPage(
       html`
         ${renderSkillsToolbar(props, statusCounts, filtered.length)}
-        ${
-          props.error
-            ? html`<div class="callout danger" role="alert">
-                ${props.error}
-              </div>`
-            : nothing
-        }
+        ${props.error
+          ? html`<div class="callout danger" role="alert">${props.error}</div>`
+          : nothing}
         ${renderClawHubSection(props)}
-        ${
-          filtered.length === 0
-            ? renderSettingsEmpty(
-                !props.connected && !props.report
-                  ? t("skillsPage.disconnected")
-                  : t("skillsPage.empty"),
-              )
-            : groups.map((group) => renderSkillGroup(group, props))
-        }
+        ${filtered.length === 0
+          ? renderSettingsEmpty(
+              !props.connected && !props.report
+                ? t("skillsPage.disconnected")
+                : t("skillsPage.empty"),
+            )
+          : groups.map((group) => renderSkillGroup(group, props))}
       `,
       { wide: true },
     )}
@@ -328,9 +301,7 @@ function renderSkillGroup(group: SkillGroup, props: SkillsProps) {
           ${group.label}
           <span class="settings-count">${group.skills.length}</span>
         </h2>
-        <span class="skills-group__chevron" aria-hidden="true"
-          >${icons.chevronDown}</span
-        >
+        <span class="skills-group__chevron" aria-hidden="true">${icons.chevronDown}</span>
       </summary>
       <div class="settings-group">
         ${repeat(
@@ -349,9 +320,7 @@ function renderSkillsToolbar(
   shownCount: number,
 ) {
   const agents = listSelectableAgents(props.agentsList?.agents ?? []);
-  const selectedAgentId = agents.some(
-    (agent) => agent.id === props.selectedAgentId,
-  )
+  const selectedAgentId = agents.some((agent) => agent.id === props.selectedAgentId)
     ? (props.selectedAgentId ?? "")
     : agents.some((agent) => agent.id === props.agentsList?.defaultId)
       ? (props.agentsList?.defaultId ?? "")
@@ -368,34 +337,32 @@ function renderSkillsToolbar(
         })),
         onChange: (value) => props.onStatusFilterChange(value),
       })}
-      ${
-        agents.length > 0
-          ? html`
-              <div class="plugins-field skills-toolbar__agent">
-                <span>${t("usage.filters.agent")}</span>
-                <openclaw-agent-select
-                  class="agent-select--settings"
-                  name="skills-agent"
-                  .options=${agents.map((agent) => {
-                    const label = normalizeAgentLabel(agent);
-                    return {
-                      value: agent.id,
-                      label:
-                        agent.id === props.agentsList?.defaultId
-                          ? t("skillsPage.defaultAgent", { name: label })
-                          : label,
-                      agent,
-                    };
-                  })}
-                  .value=${selectedAgentId}
-                  .accessibleLabel=${t("usage.filters.agent")}
-                  .disabled=${skillControlsLocked(props) || !props.connected || agents.length < 2}
-                  .onSelect=${props.onAgentChange}
-                ></openclaw-agent-select>
-              </div>
-            `
-          : nothing
-      }
+      ${agents.length > 0
+        ? html`
+            <div class="plugins-field skills-toolbar__agent">
+              <span>${t("usage.filters.agent")}</span>
+              <openclaw-agent-select
+                class="agent-select--settings"
+                name="skills-agent"
+                .options=${agents.map((agent) => {
+                  const label = normalizeAgentLabel(agent);
+                  return {
+                    value: agent.id,
+                    label:
+                      agent.id === props.agentsList?.defaultId
+                        ? t("skillsPage.defaultAgent", { name: label })
+                        : label,
+                    agent,
+                  };
+                })}
+                .value=${selectedAgentId}
+                .accessibleLabel=${t("usage.filters.agent")}
+                .disabled=${skillControlsLocked(props) || !props.connected || agents.length < 2}
+                .onSelect=${props.onAgentChange}
+              ></openclaw-agent-select>
+            </div>
+          `
+        : nothing}
       <label class="plugins-field skills-toolbar__search">
         <span>${t("common.search")}</span>
         <input
@@ -438,57 +405,43 @@ function renderClawHubSection(props: SkillsProps) {
           autocomplete="off"
           name="clawhub-search"
         />
-        ${
-          props.clawhubSearchLoading
-            ? html`<span class="plugins-toolbar__hint"
-                >${t("skillsPage.searching")}</span
-              >`
-            : nothing
-        }
+        ${props.clawhubSearchLoading
+          ? html`<span class="plugins-toolbar__hint">${t("skillsPage.searching")}</span>`
+          : nothing}
       </div>
-      ${
-        props.clawhubSearchError
-          ? html`<div class="callout danger plugins-group-message">
-              ${props.clawhubSearchError}
-            </div>`
-          : nothing
-      }
-      ${
-        props.clawhubInstallMessage
-          ? html`<div
-              class="callout ${
-                props.clawhubInstallMessage.kind === "error"
-                  ? "danger"
-                  : "success"
-              } plugins-group-message"
+      ${props.clawhubSearchError
+        ? html`<div class="callout danger plugins-group-message">${props.clawhubSearchError}</div>`
+        : nothing}
+      ${props.clawhubInstallMessage
+        ? html`<div
+            class="callout ${props.clawhubInstallMessage.kind === "error"
+              ? "danger"
+              : "success"} plugins-group-message"
+          >
+            <div
+              style="max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;"
             >
-              <div
-                style="max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;"
-              >
-                ${props.clawhubInstallMessage.text}
-              </div>
-              ${
-                props.clawhubInstallMessage.acknowledgeSlug
-                  ? html`<button
-                      type="button"
-                      class="btn btn--sm"
-                      style="margin-top: 10px; white-space: normal;"
-                      ?disabled=${skillControlsLocked(props)}
-                      @click=${() =>
-                      props.onClawHubInstall(
-                        props.clawhubInstallMessage?.acknowledgeSlug ?? "",
-                        true,
-                        props.clawhubInstallMessage?.acknowledgeVersion,
-                        props.clawhubInstallMessage?.acknowledgeOwnerHandle,
-                      )}
-                    >
-                      ${props.clawhubInstallMessage.acknowledgeLabel ?? t("skillsPage.acknowledgeRisk")}
-                    </button>`
-                  : nothing
-              }
-            </div>`
-          : nothing
-      }
+              ${props.clawhubInstallMessage.text}
+            </div>
+            ${props.clawhubInstallMessage.acknowledgeSlug
+              ? html`<button
+                  type="button"
+                  class="btn btn--sm"
+                  style="margin-top: 10px; white-space: normal;"
+                  ?disabled=${skillControlsLocked(props)}
+                  @click=${() =>
+                    props.onClawHubInstall(
+                      props.clawhubInstallMessage?.acknowledgeSlug ?? "",
+                      true,
+                      props.clawhubInstallMessage?.acknowledgeVersion,
+                      props.clawhubInstallMessage?.acknowledgeOwnerHandle,
+                    )}
+                >
+                  ${props.clawhubInstallMessage.acknowledgeLabel ?? t("skillsPage.acknowledgeRisk")}
+                </button>`
+              : nothing}
+          </div>`
+        : nothing}
       ${renderClawHubResults(props)}
     `,
   );
@@ -513,16 +466,9 @@ function renderClawHubResults(props: SkillsProps) {
             aria-label=${t("skillsPage.openDetails", { name: r.displayName })}
             @click=${() => props.onClawHubDetailOpen(r.slug, r.ownerHandle)}
           >
-            ${
-              iconUrl
-                ? html`<img
-                    class="clawhub-skill-icon"
-                    src=${iconUrl}
-                    alt=""
-                    loading="lazy"
-                  />`
-                : nothing
-            }
+            ${iconUrl
+              ? html`<img class="clawhub-skill-icon" src=${iconUrl} alt="" loading="lazy" />`
+              : nothing}
             <span class="clawhub-skill-result__copy">
               <span class="settings-row__title">${r.displayName}</span>
               <span class="settings-row__desc">
@@ -537,11 +483,9 @@ function renderClawHubResults(props: SkillsProps) {
               ?disabled=${skillControlsLocked(props)}
               @click=${() => props.onClawHubInstall(r.slug, undefined, undefined, r.ownerHandle)}
             >
-              ${
-                activeClawHubMutation(props, r.slug)
-                  ? t("skillsPage.installing")
-                  : t("skillsPage.install")
-              }
+              ${activeClawHubMutation(props, r.slug)
+                ? t("skillsPage.installing")
+                : t("skillsPage.install")}
             </button>
           </div>
         </div>
@@ -553,9 +497,7 @@ function renderClawHubResults(props: SkillsProps) {
 function renderClawHubDetailDialog(props: SkillsProps) {
   const detail = props.clawhubDetail;
   const skillIconUrl = safeExternalHref(detail?.skill?.icon ?? undefined);
-  const profileImageUrl = skillIconUrl
-    ? null
-    : safeExternalHref(detail?.owner?.image ?? undefined);
+  const profileImageUrl = skillIconUrl ? null : safeExternalHref(detail?.owner?.image ?? undefined);
   const detailImageUrl = skillIconUrl ?? profileImageUrl;
 
   return html`
@@ -567,17 +509,15 @@ function renderClawHubDetailDialog(props: SkillsProps) {
       <div class="md-preview-dialog__panel">
         <div class="md-preview-dialog__header">
           <div class="clawhub-skill-detail__identity">
-            ${
-              detailImageUrl
-                ? html`<img
-                    class="clawhub-skill-icon clawhub-skill-icon--detail ${
-                      profileImageUrl ? "clawhub-skill-icon--profile" : ""
-                    }"
-                    src=${detailImageUrl}
-                    alt=""
-                  />`
-                : nothing
-            }
+            ${detailImageUrl
+              ? html`<img
+                  class="clawhub-skill-icon clawhub-skill-icon--detail ${profileImageUrl
+                    ? "clawhub-skill-icon--profile"
+                    : ""}"
+                  src=${detailImageUrl}
+                  alt=""
+                />`
+              : nothing}
             <div class="md-preview-dialog__title">
               ${detail?.skill?.displayName ?? props.clawhubDetailSlug}
             </div>
@@ -587,81 +527,62 @@ function renderClawHubDetailDialog(props: SkillsProps) {
           </button>
         </div>
         <div class="md-preview-dialog__body" style="display: grid; gap: 16px;">
-          ${
-            props.clawhubDetailLoading
-              ? html`<div class="muted">${t("common.loading")}</div>`
-              : props.clawhubDetailError
-                ? html`<div class="callout danger">
-                    ${props.clawhubDetailError}
-                  </div>`
-                : detail?.skill
-                  ? html`
-                      <div style="font-size: 14px; line-height: 1.5;">
-                        ${detail.skill.summary ?? ""}
-                      </div>
-                      ${
-                        detail.owner?.displayName
-                          ? html`<div class="muted" style="font-size: 13px;">
-                              ${t("skillsPage.by")}
-                              ${detail.owner.displayName}${
-                              detail.owner.handle
-                                ? html` (@${detail.owner.handle})`
-                                : nothing
-                            }
-                            </div>`
-                          : nothing
-                      }
-                      ${
-                        detail.latestVersion
-                          ? html`<div class="muted" style="font-size: 13px;">
-                              ${t("skillsPage.latest", { version: detail.latestVersion.version })}
-                            </div>`
-                          : nothing
-                      }
-                      ${
-                        detail.latestVersion?.changelog
-                          ? html`<div
-                              style="font-size: 13px; border-top: 1px solid var(--border); padding-top: 12px; white-space: pre-wrap;"
-                            >
-                              ${detail.latestVersion.changelog}
-                            </div>`
-                          : nothing
-                      }
-                      ${
-                        detail.metadata?.os
-                          ? html`<div class="muted" style="font-size: 12px;">
-                              ${t("skillsPage.platforms", { platforms: detail.metadata.os.join(", ") })}
-                            </div>`
-                          : nothing
-                      }
-                      <button
-                        class="btn primary"
-                        ?disabled=${skillControlsLocked(props)}
-                        @click=${() => {
-                          if (props.clawhubDetailSlug) {
-                            props.onClawHubInstall(
-                              props.clawhubDetailSlug,
-                              undefined,
-                              undefined,
-                              detail?.owner?.handle,
-                            );
-                          }
-                        }}
-                      >
-                        ${
-                          activeClawHubMutation(
-                            props,
-                            props.clawhubDetailSlug ?? "",
-                          )
-                            ? t("skillsPage.installing")
-                            : t("skillsPage.installNamed", {
-                                name: detail.skill.displayName,
-                              })
+          ${props.clawhubDetailLoading
+            ? html`<div class="muted">${t("common.loading")}</div>`
+            : props.clawhubDetailError
+              ? html`<div class="callout danger">${props.clawhubDetailError}</div>`
+              : detail?.skill
+                ? html`
+                    <div style="font-size: 14px; line-height: 1.5;">
+                      ${detail.skill.summary ?? ""}
+                    </div>
+                    ${detail.owner?.displayName
+                      ? html`<div class="muted" style="font-size: 13px;">
+                          ${t("skillsPage.by")}
+                          ${detail.owner.displayName}${detail.owner.handle
+                            ? html` (@${detail.owner.handle})`
+                            : nothing}
+                        </div>`
+                      : nothing}
+                    ${detail.latestVersion
+                      ? html`<div class="muted" style="font-size: 13px;">
+                          ${t("skillsPage.latest", { version: detail.latestVersion.version })}
+                        </div>`
+                      : nothing}
+                    ${detail.latestVersion?.changelog
+                      ? html`<div
+                          style="font-size: 13px; border-top: 1px solid var(--border); padding-top: 12px; white-space: pre-wrap;"
+                        >
+                          ${detail.latestVersion.changelog}
+                        </div>`
+                      : nothing}
+                    ${detail.metadata?.os
+                      ? html`<div class="muted" style="font-size: 12px;">
+                          ${t("skillsPage.platforms", { platforms: detail.metadata.os.join(", ") })}
+                        </div>`
+                      : nothing}
+                    <button
+                      class="btn primary"
+                      ?disabled=${skillControlsLocked(props)}
+                      @click=${() => {
+                        if (props.clawhubDetailSlug) {
+                          props.onClawHubInstall(
+                            props.clawhubDetailSlug,
+                            undefined,
+                            undefined,
+                            detail?.owner?.handle,
+                          );
                         }
-                      </button>
-                    `
-                  : html`<div class="muted">${t("skillsPage.notFound")}</div>`
-          }
+                      }}
+                    >
+                      ${activeClawHubMutation(props, props.clawhubDetailSlug ?? "")
+                        ? t("skillsPage.installing")
+                        : t("skillsPage.installNamed", {
+                            name: detail.skill.displayName,
+                          })}
+                    </button>
+                  `
+                : html`<div class="muted">${t("skillsPage.notFound")}</div>`}
         </div>
       </div>
     </openclaw-modal-dialog>
@@ -683,25 +604,21 @@ function renderSkill(skill: SkillStatusEntry, props: SkillsProps) {
         <span class="settings-row__title">
           ${skill.emoji ? html`<span>${skill.emoji}</span> ` : nothing}${skill.name}
         </span>
-        <span class="settings-row__desc"
-          >${clampText(skill.description, 140)}</span
-        >
+        <span class="settings-row__desc">${clampText(skill.description, 140)}</span>
       </button>
       <div class="settings-row__control">
         ${skillAvailabilityStatus(skill)}
-        ${
-          skill.clawhub?.status === "linked"
+        ${skill.clawhub?.status === "linked"
+          ? renderSettingsStatus({
+              kind: verdictStatusKind(verdict),
+              label: verdictLabel(verdict),
+            })
+          : skill.clawhub?.status === "invalid"
             ? renderSettingsStatus({
-                kind: verdictStatusKind(verdict),
-                label: verdictLabel(verdict),
+                kind: "warn",
+                label: t("skillsPage.invalidLink"),
               })
-            : skill.clawhub?.status === "invalid"
-              ? renderSettingsStatus({
-                  kind: "warn",
-                  label: t("skillsPage.invalidLink"),
-                })
-              : nothing
-        }
+            : nothing}
         ${renderSettingsToggle({
           checked: !skill.disabled,
           disabled: locked,
@@ -718,24 +635,17 @@ function renderSkillDetail(skill: SkillStatusEntry, props: SkillsProps) {
   const active = activeSkillMutation(props, skill.skillKey);
   const editValue = props.edits[skill.skillKey] ?? "";
   const message = props.messages[skill.skillKey] ?? null;
-  const missingBins = new Set([
-    ...skill.missing.bins,
-    ...skill.missing.anyBins,
-  ]);
+  const missingBins = new Set([...skill.missing.bins, ...skill.missing.anyBins]);
   // An installer must provide a currently missing binary, not an unrelated dependency.
   const installOption = skill.install.find((option) =>
     option.bins.some((bin) => missingBins.has(bin)),
   );
-  const showBundledBadge = Boolean(
-    skill.bundled && skill.source !== "openclaw-bundled",
-  );
+  const showBundledBadge = Boolean(skill.bundled && skill.source !== "openclaw-bundled");
   const missing = computeSkillMissing(skill);
   const reasons = computeSkillReasons(skill);
   const verdict = verdictForSkill(skill, props.clawhubVerdicts);
   const detailTab: SkillDetailTab =
-    props.detailTab === "card" && skill.skillCard?.present
-      ? "card"
-      : "overview";
+    props.detailTab === "card" && skill.skillCard?.present ? "card" : "overview";
 
   return html`
     <openclaw-modal-dialog
@@ -765,70 +675,60 @@ function renderSkillDetail(skill: SkillStatusEntry, props: SkillsProps) {
             ${renderSkillStatusChips({ skill, showBundledBadge })}
           </div>
 
-          ${
-            skill.clawhub || skill.skillCard?.present
-              ? html`
-                  ${renderHubTabs({
-                    id: "skill-detail",
-                    active: detailTab,
-                    tabs: [
-                      { value: "overview", label: t("skillsPage.overview") },
-                      ...(skill.skillCard?.present
-                        ? [
-                            {
-                              value: "card" as const,
-                              label: t("skillsPage.skillCard"),
-                            },
-                          ]
-                        : []),
-                    ],
-                    ariaLabel: skill.name,
-                    panelId: "skill-detail-panel",
-                    variant: "sub",
-                    onSelect: props.onDetailTabChange,
-                  })}
-                `
-              : nothing
-          }
+          ${skill.clawhub || skill.skillCard?.present
+            ? html`
+                ${renderHubTabs({
+                  id: "skill-detail",
+                  active: detailTab,
+                  tabs: [
+                    { value: "overview", label: t("skillsPage.overview") },
+                    ...(skill.skillCard?.present
+                      ? [
+                          {
+                            value: "card" as const,
+                            label: t("skillsPage.skillCard"),
+                          },
+                        ]
+                      : []),
+                  ],
+                  ariaLabel: skill.name,
+                  panelId: "skill-detail-panel",
+                  variant: "sub",
+                  onSelect: props.onDetailTabChange,
+                })}
+              `
+            : nothing}
           <div
             id="skill-detail-panel"
             role=${skill.clawhub || skill.skillCard?.present ? "tabpanel" : nothing}
-            aria-labelledby=${
-              skill.clawhub || skill.skillCard?.present
-                ? `skill-detail-tab-${detailTab}`
-                : nothing
-            }
+            aria-labelledby=${skill.clawhub || skill.skillCard?.present
+              ? `skill-detail-tab-${detailTab}`
+              : nothing}
           >
-            ${
-              detailTab === "overview"
-                ? renderInstalledClawHubOverview(skill, props, verdict)
-                : renderInstalledSkillCard(skill, props)
-            }
+            ${detailTab === "overview"
+              ? renderInstalledClawHubOverview(skill, props, verdict)
+              : renderInstalledSkillCard(skill, props)}
           </div>
-          ${
-            missing.length > 0
-              ? html`
-                  <div
-                    class="callout"
-                    style="border-color: var(--warn-subtle); background: var(--warn-subtle); color: var(--warn);"
-                  >
-                    <div style="font-weight: 600; margin-bottom: 4px;">
-                      ${t("skillsPage.missingRequirements")}
-                    </div>
-                    <div>${missing.join(", ")}</div>
+          ${missing.length > 0
+            ? html`
+                <div
+                  class="callout"
+                  style="border-color: var(--warn-subtle); background: var(--warn-subtle); color: var(--warn);"
+                >
+                  <div style="font-weight: 600; margin-bottom: 4px;">
+                    ${t("skillsPage.missingRequirements")}
                   </div>
-                `
-              : nothing
-          }
-          ${
-            reasons.length > 0
-              ? html`
-                  <div class="muted" style="font-size: 13px;">
-                    ${t("skillsPage.reason", { reasons: reasons.join(", ") })}
-                  </div>
-                `
-              : nothing
-          }
+                  <div>${missing.join(", ")}</div>
+                </div>
+              `
+            : nothing}
+          ${reasons.length > 0
+            ? html`
+                <div class="muted" style="font-size: 13px;">
+                  ${t("skillsPage.reason", { reasons: reasons.join(", ") })}
+                </div>
+              `
+            : nothing}
 
           <div style="display: flex; align-items: center; gap: 12px;">
             ${renderSettingsToggle({
@@ -840,84 +740,63 @@ function renderSkillDetail(skill: SkillStatusEntry, props: SkillsProps) {
             <span style="font-size: 13px; font-weight: 500;">
               ${skill.disabled ? t("skillsPage.disabled") : t("skillsPage.enabled")}
             </span>
-            ${
-              installOption
-                ? html`<button
-                    class="btn"
-                    ?disabled=${locked}
-                    @click=${() =>
-                      installOption &&
-                      props.onInstall(
-                        skill.skillKey,
-                        skill.name,
-                        installOption.id,
-                      )}
-                  >
-                    ${active ? t("skillsPage.installing") : installOption?.label}
-                  </button>`
-                : nothing
-            }
+            ${installOption
+              ? html`<button
+                  class="btn"
+                  ?disabled=${locked}
+                  @click=${() =>
+                    installOption && props.onInstall(skill.skillKey, skill.name, installOption.id)}
+                >
+                  ${active ? t("skillsPage.installing") : installOption?.label}
+                </button>`
+              : nothing}
           </div>
 
-          ${
-            message
-              ? html`<div
-                  class="callout ${message.kind === "error" ? "danger" : "success"}"
-                >
-                  ${message.message}
-                </div>`
-              : nothing
-          }
-          ${
-            skill.primaryEnv
-              ? html`
-                  <div style="display: grid; gap: 8px;">
-                    <div class="field">
-                      <span
-                        >${t("skillsPage.apiKey")}
-                        <span
-                          class="muted"
-                          style="font-weight: normal; font-size: 0.88em;"
-                          >(${skill.primaryEnv})</span
-                        ></span
-                      >
-                      <input
-                        type="password"
-                        required
-                        ?disabled=${locked}
-                        .value=${editValue}
-                        @input=${(e: Event) =>
-                          props.onEdit(
-                            skill.skillKey,
-                            (e.target as HTMLInputElement).value,
-                          )}
-                      />
-                    </div>
-                    ${(() => {
-                      const href = safeExternalHref(skill.homepage);
-                      return href
-                        ? html`<div class="muted" style="font-size: 13px;">
-                            ${t("skillsPage.getKey")}
-                            <a
-                              href="${href}"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              >${skill.homepage}</a
-                            >
-                          </div>`
-                        : nothing;
-                    })()}
-                    <button
-                      class="btn primary"
-                      ?disabled=${locked || !editValue.trim()}
-                      @click=${() => props.onSaveKey(skill.skillKey)}
+          ${message
+            ? html`<div class="callout ${message.kind === "error" ? "danger" : "success"}">
+                ${message.message}
+              </div>`
+            : nothing}
+          ${skill.primaryEnv
+            ? html`
+                <div style="display: grid; gap: 8px;">
+                  <div class="field">
+                    <span
+                      >${t("skillsPage.apiKey")}
+                      <span class="muted" style="font-weight: normal; font-size: 0.88em;"
+                        >(${skill.primaryEnv})</span
+                      ></span
                     >
-                      ${t("skillsPage.saveKey")}
-                    </button>
+                    <input
+                      type="password"
+                      required
+                      ?disabled=${locked}
+                      .value=${editValue}
+                      @input=${(e: Event) =>
+                        props.onEdit(skill.skillKey, (e.target as HTMLInputElement).value)}
+                    />
                   </div>
-                `
-              : nothing
-          }
+                  ${(() => {
+                    const href = safeExternalHref(skill.homepage);
+                    return href
+                      ? html`<div class="muted" style="font-size: 13px;">
+                          ${t("skillsPage.getKey")}
+                          <a href="${href}" target="_blank" rel="noopener noreferrer"
+                            >${skill.homepage}</a
+                          >
+                        </div>`
+                      : nothing;
+                  })()}
+                  <button
+                    class="btn primary"
+                    ?disabled=${locked || !editValue.trim()}
+                    @click=${() => props.onSaveKey(skill.skillKey)}
+                  >
+                    ${t("skillsPage.saveKey")}
+                  </button>
+                </div>
+              `
+            : nothing}
 
           <div
             style="border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 6px; font-size: 12px; color: var(--muted);"
@@ -926,17 +805,12 @@ function renderSkillDetail(skill: SkillStatusEntry, props: SkillsProps) {
               <span style="font-weight: 600;">${t("skillsPage.source")}</span>
               ${skill.source}
             </div>
-            <div style="font-family: var(--mono); word-break: break-all;">
-              ${skill.filePath}
-            </div>
+            <div style="font-family: var(--mono); word-break: break-all;">${skill.filePath}</div>
             ${(() => {
               const safeHref = safeExternalHref(skill.homepage);
               return safeHref
                 ? html`<div>
-                    <a
-                      href="${safeHref}"
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <a href="${safeHref}" target="_blank" rel="noopener noreferrer"
                       >${skill.homepage}</a
                     >
                   </div>`
@@ -960,56 +834,36 @@ function renderInstalledClawHubOverview(
   }
   if (link.status === "invalid") {
     return html`<div class="callout danger">
-      <div style="font-weight: 600; margin-bottom: 4px;">
-        ${t("skillsPage.invalidLink")}
-      </div>
+      <div style="font-weight: 600; margin-bottom: 4px;">${t("skillsPage.invalidLink")}</div>
       <div>${link.reason}</div>
     </div>`;
   }
   const auditHref = safeExternalHref(verdict?.securityAuditUrl ?? undefined);
-  const reasonText = verdict?.reasons?.length
-    ? verdict.reasons.join(", ")
-    : null;
+  const reasonText = verdict?.reasons?.length ? verdict.reasons.join(", ") : null;
   return html`
     <div
       class="callout"
       style="display: grid; gap: 8px; border-color: var(--border); background: var(--panel-strong);"
     >
-      <div
-        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"
-      >
-        <span class="chip ${verdictChipClass(verdict)}"
-          >${verdictLabel(verdict)}</span
-        >
-        <span class="muted" style="font-size: 12px;"
-          >${link.slug}@${link.installedVersion}</span
-        >
-        ${
-          props.clawhubVerdictsLoading
-            ? html`<span class="muted">${t("skillsPage.refreshing")}</span>`
-            : nothing
-        }
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <span class="chip ${verdictChipClass(verdict)}">${verdictLabel(verdict)}</span>
+        <span class="muted" style="font-size: 12px;">${link.slug}@${link.installedVersion}</span>
+        ${props.clawhubVerdictsLoading
+          ? html`<span class="muted">${t("skillsPage.refreshing")}</span>`
+          : nothing}
       </div>
-      ${
-        props.clawhubVerdictsError
-          ? html`<div class="muted" style="font-size: 13px;">
-              ${props.clawhubVerdictsError}
-            </div>`
-          : reasonText
-            ? html`<div class="muted" style="font-size: 13px;">
-                ${reasonText}
-              </div>`
-            : nothing
-      }
-      ${
-        auditHref
-          ? html`<div style="font-size: 13px;">
-              <a href="${auditHref}" target="_blank" rel="noopener noreferrer"
-                >${t("skillsPage.fullSecurityReport")}</a
-              >
-            </div>`
-          : nothing
-      }
+      ${props.clawhubVerdictsError
+        ? html`<div class="muted" style="font-size: 13px;">${props.clawhubVerdictsError}</div>`
+        : reasonText
+          ? html`<div class="muted" style="font-size: 13px;">${reasonText}</div>`
+          : nothing}
+      ${auditHref
+        ? html`<div style="font-size: 13px;">
+            <a href="${auditHref}" target="_blank" rel="noopener noreferrer"
+              >${t("skillsPage.fullSecurityReport")}</a
+            >
+          </div>`
+        : nothing}
     </div>
   `;
 }
@@ -1026,18 +880,13 @@ function renderInstalledSkillCard(skill: SkillStatusEntry, props: SkillsProps) {
       return html`<div class="callout danger">${error}</div>`;
     }
     return html`<div class="muted" style="font-size: 13px;">
-      ${
-        props.skillCardLoadingKey === skill.skillKey
-          ? t("skillsPage.loadingSkillCard")
-          : t("skillsPage.skillCardNotLoaded")
-      }
+      ${props.skillCardLoadingKey === skill.skillKey
+        ? t("skillsPage.loadingSkillCard")
+        : t("skillsPage.skillCardNotLoaded")}
     </div>`;
   }
   return html`
-    <article
-      class="sidebar-markdown"
-      style="max-width: 100%; overflow-wrap: anywhere;"
-    >
+    <article class="sidebar-markdown" style="max-width: 100%; overflow-wrap: anywhere;">
       ${unsafeHTML(toSanitizedMarkdownHtml(content))}
     </article>
   `;

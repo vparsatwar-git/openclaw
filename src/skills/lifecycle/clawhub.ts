@@ -109,15 +109,9 @@ async function resolveRequestedUpdateSlug(params: {
   if (!trackedOrigin && !trackedLockEntry) {
     return validateRequestedSkillSlug(requestedRef.slug);
   }
-  const trackedOwnerHandle =
-    trackedOrigin?.ownerHandle ?? trackedLockEntry?.ownerHandle;
-  if (
-    requestedRef.ownerHandle &&
-    trackedOwnerHandle !== requestedRef.ownerHandle
-  ) {
-    const trackedRef = trackedOwnerHandle
-      ? `@${trackedOwnerHandle}/${trackedSlug}`
-      : trackedSlug;
+  const trackedOwnerHandle = trackedOrigin?.ownerHandle ?? trackedLockEntry?.ownerHandle;
+  if (requestedRef.ownerHandle && trackedOwnerHandle !== requestedRef.ownerHandle) {
+    const trackedRef = trackedOwnerHandle ? `@${trackedOwnerHandle}/${trackedSlug}` : trackedSlug;
     throw new Error(
       `Skill "${trackedSlug}" is tracked as ${trackedRef}, not @${requestedRef.ownerHandle}/${trackedSlug}.`,
     );
@@ -147,9 +141,7 @@ async function installRequestedSkillFromClawHub(
       ...params,
       slug: ref.slug,
       ...(ref.ownerHandle ? { ownerHandle: ref.ownerHandle } : {}),
-      ...(ref.requestedReference
-        ? { requestedReference: ref.requestedReference }
-        : {}),
+      ...(ref.requestedReference ? { requestedReference: ref.requestedReference } : {}),
       ...(ref.trustState ? { trustState: ref.trustState } : {}),
     });
   } catch (err) {
@@ -177,10 +169,7 @@ async function preflightSkillOwnerState(params: {
   version: string;
   integrity: string;
 }): Promise<ClawHubSkillInstallPreflightResult> {
-  const targetDir = resolveWorkspaceSkillInstallDir(
-    params.workspaceDir,
-    params.requested.slug,
-  );
+  const targetDir = resolveWorkspaceSkillInstallDir(params.workspaceDir, params.requested.slug);
   if (!(await pathExists(targetDir))) {
     return { ok: true, action: "install", integrity: params.integrity };
   }
@@ -211,9 +200,7 @@ export async function preflightSkillFromClawHub(params: {
   expectedIntegrity?: string;
   baseUrl?: string;
   acknowledgeClawHubRisk?: boolean;
-  onClawHubRisk?: (
-    request: ClawHubRiskAcknowledgementRequest,
-  ) => boolean | Promise<boolean>;
+  onClawHubRisk?: (request: ClawHubRiskAcknowledgementRequest) => boolean | Promise<boolean>;
   logger?: Logger;
 }): Promise<ClawHubSkillInstallPreflightResult> {
   try {
@@ -254,9 +241,7 @@ export async function preflightSkillFromClawHub(params: {
     }
 
     if (params.expectedIntegrity) {
-      const integrity = normalizeExpectedArtifactIntegrity(
-        params.expectedIntegrity,
-      );
+      const integrity = normalizeExpectedArtifactIntegrity(params.expectedIntegrity);
       const owner = await preflightSkillOwnerState({
         workspaceDir: params.workspaceDir,
         requested,
@@ -264,9 +249,7 @@ export async function preflightSkillFromClawHub(params: {
         version: resolved.version,
         integrity,
       });
-      return owner.ok && trust.warning
-        ? { ...owner, warning: trust.warning }
-        : owner;
+      return owner.ok && trust.warning ? { ...owner, warning: trust.warning } : owner;
     }
 
     const archive = await downloadClawHubSkillArchive({
@@ -291,9 +274,7 @@ export async function preflightSkillFromClawHub(params: {
         version: resolved.version,
         integrity,
       });
-      return owner.ok && trust.warning
-        ? { ...owner, warning: trust.warning }
-        : owner;
+      return owner.ok && trust.warning ? { ...owner, warning: trust.warning } : owner;
     } finally {
       await archive.cleanup().catch(() => undefined);
     }
@@ -324,8 +305,7 @@ async function resolveTrackedUpdateTarget(params: {
     };
   }
   const ownerHandle = origin?.ownerHandle ?? lockEntry?.ownerHandle;
-  const requestedReference =
-    origin?.requestedReference ?? lockEntry?.requestedReference;
+  const requestedReference = origin?.requestedReference ?? lockEntry?.requestedReference;
   const trustState = origin?.trustState ?? lockEntry?.trustState;
   return {
     ok: true,
@@ -348,9 +328,7 @@ export async function installSkillFromClawHub(params: {
   force?: boolean;
   forceInstall?: boolean;
   acknowledgeClawHubRisk?: boolean;
-  onClawHubRisk?: (
-    request: ClawHubRiskAcknowledgementRequest,
-  ) => boolean | Promise<boolean>;
+  onClawHubRisk?: (request: ClawHubRiskAcknowledgementRequest) => boolean | Promise<boolean>;
   logger?: Logger;
   config?: OpenClawConfig;
   /** True when a Claw lifecycle caller already owns package coordination. */
@@ -376,9 +354,7 @@ export async function updateSkillsFromClawHub(params: {
   baseUrl?: string;
   forceInstall?: boolean;
   acknowledgeClawHubRisk?: boolean;
-  onClawHubRisk?: (
-    request: ClawHubRiskAcknowledgementRequest,
-  ) => boolean | Promise<boolean>;
+  onClawHubRisk?: (request: ClawHubRiskAcknowledgementRequest) => boolean | Promise<boolean>;
   logger?: Logger;
   config?: OpenClawConfig;
 }): Promise<UpdateClawHubSkillResult[]> {
@@ -416,9 +392,7 @@ export async function updateSkillsFromClawHub(params: {
           workspaceDir: params.workspaceDir,
           slug: tracked.slug,
           ...(tracked.ownerHandle ? { ownerHandle: tracked.ownerHandle } : {}),
-          ...(tracked.requestedReference
-            ? { requestedReference: tracked.requestedReference }
-            : {}),
+          ...(tracked.requestedReference ? { requestedReference: tracked.requestedReference } : {}),
           ...(tracked.trustState ? { trustState: tracked.trustState } : {}),
           baseUrl: tracked.baseUrl,
           force: true,
