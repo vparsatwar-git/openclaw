@@ -10,7 +10,10 @@ import { completionRequiresMessageToolDelivery } from "../auto-reply/reply/compl
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../infra/env.js";
 import { isOutboundDeliveryError } from "../infra/outbound/deliver-types.js";
-import { sourceDeliveryTargetsMatch } from "../infra/outbound/source-delivery-plan.js";
+import {
+  sourceDeliveryTargetsMatch,
+  type SourceDeliveryPlan,
+} from "../infra/outbound/source-delivery-plan.js";
 import { scheduleSessionDelivery } from "../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
@@ -732,15 +735,50 @@ async function deliverCompletionDirect(params: {
   }
 }
 
-function hasMessagingToolDeliveryToSource(
-  result: NonNullable<ReturnType<typeof getGatewayAgentResult>> & {
+type CompletionDeliveryTarget = SourceDeliveryPlan["target"];
+type CompletionEvidenceTarget = Parameters<typeof sourceDeliveryTargetsMatch>[0];
+
+function hasConcreteCompletionDeliveryTarget(target: CompletionDeliveryTarget): boolean {
+  return Boolean(target.channel?.trim() && target.to?.trim());
+}
+
+function normalizeCompletionEvidenceTarget(value: unknown): CompletionEvidenceTarget | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as CompletionEvidenceTarget)
+    : undefined;
+}
+
+function completionDeliveryTargetsMatch(
+  observed: CompletionEvidenceTarget,
+  expected: CompletionDeliveryTarget,
+): boolean {
+  if (!sourceDeliveryTargetsMatch(observed, expected)) {
+    return false;
+  }
+  const expectedAccountId = expected.accountId?.trim();
+  const observedAccountId = observed.accountId?.trim();
+  if (!expectedAccountId) {
+    return true;
+  }
+  return expected.threadId != null
+    ? observedAccountId === expectedAccountId
+    : !observedAccountId || observedAccountId === expectedAccountId;
+}
+
+function hasTargetedMessagingToolDeliveryEvidence(
+  response: unknown,
+  deliveryTarget: CompletionDeliveryTarget,
+): boolean {
+  const result = getGatewayAgentResult(response);
+  if (!result || !hasMessagingToolDeliveryEvidence(result)) {
+    return false;
+  }
+  const sourceReplyResult = result as typeof result & {
     didDeliverSourceReplyViaMessageTool?: unknown;
     messagingToolSourceReplyPayloads?: unknown;
-  },
-  deliveryTarget: Parameters<typeof sourceDeliveryTargetsMatch>[1],
-): boolean {
+  };
   if (
-    hasCommittedSourceReplyDeliveryEvidence(result) ||
+    hasCommittedSourceReplyDeliveryEvidence(sourceReplyResult) ||
     hasUnaccountedMessagingToolAggregateEvidence({ ...result, didSendViaMessagingTool: false })
   ) {
     return true;
@@ -749,24 +787,62 @@ function hasMessagingToolDeliveryToSource(
   const targets = Array.isArray(result.messagingToolSentTargets)
     ? result.messagingToolSentTargets
     : [];
-  if (targets.length === 0 || !deliveryTarget.channel || !deliveryTarget.to) {
-    return hasMessagingToolDeliveryEvidence(result);
+  if (!hasConcreteCompletionDeliveryTarget(deliveryTarget)) {
+    return true;
   }
-
-  return (
-    hasMessagingToolDeliveryEvidence(result) &&
+  if (
     targets.some((target) => {
-      if (!target || typeof target !== "object" || Array.isArray(target)) {
+      const normalized = normalizeCompletionEvidenceTarget(target);
+      if (!normalized) {
         return false;
       }
-      const record = target as Parameters<typeof sourceDeliveryTargetsMatch>[0];
-      // Older current-source receipts omit `to`; explicit off-target sends must never satisfy it.
-      const sourceTarget =
-        typeof record.to === "string" && record.to.trim()
-          ? record
-          : { ...record, to: deliveryTarget.to };
-      return sourceDeliveryTargetsMatch(sourceTarget, deliveryTarget);
+      const observed =
+        !normalized.to && deliveryTarget.threadId == null && deliveryTarget.to
+          ? { ...normalized, to: deliveryTarget.to }
+          : normalized;
+      return completionDeliveryTargetsMatch(observed, deliveryTarget);
     })
+  ) {
+    return true;
+  }
+  return targets.length === 0 && deliveryTarget.threadId == null;
+}
+
+function hasTargetedAutomaticDeliveryEvidence(
+  response: unknown,
+  deliveryTarget: CompletionDeliveryTarget,
+): boolean {
+  const result = getGatewayAgentResult(response);
+  if (!result || !hasVisibleAgentPayload(result)) {
+    return false;
+  }
+  if (!hasConcreteCompletionDeliveryTarget(deliveryTarget)) {
+    return true;
+  }
+  const deliveryStatus =
+    result.deliveryStatus && typeof result.deliveryStatus === "object"
+      ? (result.deliveryStatus as Record<string, unknown>)
+      : undefined;
+  const outcomes = Array.isArray(deliveryStatus?.payloadOutcomes)
+    ? deliveryStatus.payloadOutcomes
+    : [];
+  const sentTargets: CompletionEvidenceTarget[] = [];
+  for (const outcome of outcomes) {
+    if (!outcome || typeof outcome !== "object" || Array.isArray(outcome)) {
+      continue;
+    }
+    const record = outcome as Record<string, unknown>;
+    if (normalizeOptionalLowercaseString(record.status) !== "sent") {
+      continue;
+    }
+    const target = normalizeCompletionEvidenceTarget(record.target ?? record.deliveryTarget);
+    if (target) {
+      sentTargets.push(target);
+    }
+  }
+  return (
+    sentTargets.some((target) => completionDeliveryTargetsMatch(target, deliveryTarget)) ||
+    (sentTargets.length === 0 && deliveryTarget.threadId == null)
   );
 }
 
@@ -1061,13 +1137,13 @@ async function sendSubagentAnnounceDirectly(params: {
           : {}),
       };
     }
-    const hasMessagingToolDelivery = Boolean(
-      directAnnounceResult &&
-      hasMessagingToolDeliveryToSource(directAnnounceResult, deliveryTarget),
+    const hasMessagingToolDelivery = hasTargetedMessagingToolDeliveryEvidence(
+      directAnnounceResponse,
+      deliveryTarget,
     );
-    const hasVisibleGatewayPayload = Boolean(
-      directAnnounceResult &&
-      (hasVisibleAgentPayload(directAnnounceResult) || hasMessagingToolDelivery),
+    const hasVisibleGatewayPayload = hasTargetedAutomaticDeliveryEvidence(
+      directAnnounceResponse,
+      deliveryTarget,
     );
     const hasIntentionalSilentCompletionReply = Boolean(
       directAnnounceResult && hasIntentionalSilentAgentPayload(directAnnounceResult),
@@ -1375,6 +1451,8 @@ const testing = {
       : defaultSubagentAnnounceDeliveryDeps;
   },
   hasAnnounceSendEvidence,
+  hasTargetedAutomaticDeliveryEvidence,
+  hasTargetedMessagingToolDeliveryEvidence,
   hasSessionFileChangedAnnounceError,
   isSessionFileChangedAnnounceError,
 };
