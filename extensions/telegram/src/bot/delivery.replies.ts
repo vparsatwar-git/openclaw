@@ -181,11 +181,12 @@ function filterEmptyTelegramTextChunks<
 >(chunks: readonly T[]): T[] {
   // Telegram rejects whitespace-only text payloads; drop them before sendMessage so
   // hook-mutated or model-emitted empty replies become a no-op instead of a 400.
-  // Rich chunks gate on the rich payload: valid rich content (media/divider HTML)
-  // can have an empty plain projection and must still send.
+  // Rich chunks with wire content must send even when their plain projection is
+  // empty. Conversely, a locally empty rich payload must retain a non-empty plain
+  // projection so sendTelegramText can deliver its existing fallback path.
   return chunks.filter((chunk) =>
     chunk.richMessage
-      ? !isEmptyTelegramRichMessage(chunk.richMessage)
+      ? !isEmptyTelegramRichMessage(chunk.richMessage) || chunk.text.trim().length > 0
       : chunk.text.trim().length > 0,
   );
 }
@@ -287,10 +288,16 @@ async function deliverTextReply(params: {
           replyMarkup,
         },
       );
-      if (firstDeliveredMessageId == null) {
-        firstDeliveredMessageId = messageId;
+      // A render-to-empty chunk resolves undefined (silently skipped): only a
+      // delivered message updates first-delivered tracking and projects into
+      // prompt context, otherwise a skipped chunk would surface a phantom send.
+      if (messageId != null) {
+        if (firstDeliveredMessageId == null) {
+          firstDeliveredMessageId = messageId;
+        }
+        await params.progress.promptContext?.accept({ messageId, text: chunk.plainText });
       }
-      await params.progress.promptContext?.accept({ messageId, text: chunk.plainText });
+      return messageId;
     },
   });
   return firstDeliveredMessageId;
@@ -505,10 +512,12 @@ async function deliverMediaReply(params: {
             replyToId: voiceFallbackReplyTo,
             includeQuote: true,
           });
-          firstDeliveredMessageId ??= fallbackMessageId;
-          visibleFallbackText = fallbackText;
-          markReplyApplied(params.progress, voiceFallbackReplyTo);
-          markDelivered(params.progress);
+          if (fallbackMessageId != null) {
+            firstDeliveredMessageId ??= fallbackMessageId;
+            visibleFallbackText = fallbackText;
+            markReplyApplied(params.progress, voiceFallbackReplyTo);
+            markDelivered(params.progress);
+          }
           continue;
         }
         if (isCaptionTooLong(voiceErr)) {
@@ -521,8 +530,10 @@ async function deliverMediaReply(params: {
           await sendVoiceMedia(noCaptionParams);
           const fallbackText = resolveVoiceFallbackText(params.reply);
           if (fallbackText?.trim()) {
-            await sendVoiceFallbackText(fallbackText, { replyToMode: "first" });
-            visibleFallbackText = fallbackText;
+            const captionFallbackMessageId = await sendVoiceFallbackText(fallbackText, {
+              replyToMode: "first",
+            });
+            visibleFallbackText = captionFallbackMessageId != null ? fallbackText : "";
           }
           markReplyApplied(params.progress, replyToMessageId);
           continue;
@@ -919,7 +930,10 @@ export async function deliverReplies(params: {
           ...(params.textMode ? { textMode: params.textMode } : {}),
         });
         firstDeliveredMessageId = mediaDelivery.firstDeliveredMessageId;
-        if (mediaDelivery.visibleFallbackText) {
+        if (mediaDelivery.visibleFallbackText !== undefined) {
+          // A voice/caption text fallback ran: adopt its delivered text, or the
+          // "" sentinel (render-to-empty skip) which blanks the sent-hook
+          // content so an undelivered caption is not mirrored as reply.text.
           contentForSentHook = mediaDelivery.visibleFallbackText;
         }
       }
