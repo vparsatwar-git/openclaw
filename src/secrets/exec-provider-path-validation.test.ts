@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { assertSecureExecCommandPath } from "./exec-provider-path-validation.js";
 
 describe("exec provider command path validation", () => {
@@ -112,5 +113,27 @@ describe("exec provider command path validation", () => {
         trustedDirs: [trustedDir],
       }),
     ).resolves.toBe(copy);
+  });
+
+  it("fails closed with a supported recovery message when Windows ACL verification is unavailable", async () => {
+    // On a POSIX host, mocking process.platform to win32 makes the real
+    // inspectPathPermissions attempt Windows ACL inspection and return
+    // source="unknown" (icacls is unavailable), which exercises the Windows
+    // fail-closed branch without a Windows runner.
+    await withMockedWindowsPlatform(async () => {
+      try {
+        await assertSecureExecCommandPath({
+          command: process.execPath,
+          label: "secrets.providers.execmain.command",
+        });
+        expect.unreachable("expected the Windows ACL check to fail closed");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        expect(message).toMatch(/ACL verification is unavailable on Windows/);
+        expect(message).toMatch(/fails closed/);
+        // The retired allowInsecurePath opt-out must not be proposed.
+        expect(message).not.toMatch(/allowInsecurePath/);
+      }
+    });
   });
 });

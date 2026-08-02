@@ -75,7 +75,7 @@ export async function assertSecureExecCommandPath(
 
   if (process.platform === "win32" && perms.source === "unknown") {
     throw new Error(
-      `${params.label} ACL verification unavailable on Windows for ${effectivePath}. Set allowInsecurePath=true for this provider to bypass this check when the path is trusted.`,
+      `${params.label} ACL verification is unavailable on Windows for ${effectivePath}; OpenClaw fails closed when command-path permissions cannot be verified. Ensure the command file is on a local NTFS volume with inspectable ACLs (for example, confirm \`icacls\` can read the path), then retry.`,
     );
   }
 
