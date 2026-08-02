@@ -5,6 +5,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/index.js";
 import {
+  dropReplayableAbortedAssistantLeaf,
   replayTrailingEntriesForOrphanRepair,
   resolveOrphanRepairPlan,
 } from "./attempt-orphan-repair.js";
@@ -50,12 +51,23 @@ export function prepareEmbeddedAttemptSessionBoundary(input: {
     input.setActiveSessionSystemPrompt("");
   }
 
+  let orphanRepairInitialEntry: ReturnType<typeof sessionManager.getLeafEntry>;
+  if (!preserveExactPrompt && !attempt.suppressNextUserMessagePersistence) {
+    const leafEntry = sessionManager.getLeafEntry();
+    const droppedParent = dropReplayableAbortedAssistantLeaf(sessionManager, leafEntry);
+    orphanRepairInitialEntry = droppedParent ?? leafEntry;
+    if (droppedParent) {
+      activeSession.agent.state.messages = sessionManager.buildSessionContext().messages;
+    }
+  }
+
   const orphanRepairCandidate = preserveExactPrompt
     ? undefined
     : resolveOrphanRepairPlan({
         sessionManager,
         prompt: attempt.prompt,
         trigger: attempt.trigger,
+        initialEntry: orphanRepairInitialEntry,
       });
   const reconciledCurrentUser =
     !preserveExactPrompt &&
