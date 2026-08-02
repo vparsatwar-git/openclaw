@@ -4,8 +4,8 @@ import { getEnvApiKey } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
-  asFiniteNumber,
   asDateTimestampMs,
+  asPositiveSafeInteger,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import {
@@ -251,14 +251,14 @@ async function fetchOpenRouterModels(
               : undefined;
 
           const contextLength =
-            asFiniteNumber(topProvider?.context_length) ??
-            asFiniteNumber(obj.context_length) ??
+            asPositiveSafeInteger(topProvider?.context_length) ??
+            asPositiveSafeInteger(obj.context_length) ??
             null;
 
           const maxCompletionTokens =
-            asFiniteNumber(topProvider?.max_completion_tokens) ??
-            asFiniteNumber(obj.max_completion_tokens) ??
-            asFiniteNumber(obj.max_output_tokens) ??
+            asPositiveSafeInteger(topProvider?.max_completion_tokens) ??
+            asPositiveSafeInteger(obj.max_completion_tokens) ??
+            asPositiveSafeInteger(obj.max_output_tokens) ??
             null;
 
           const supportedParameters = Array.isArray(obj.supported_parameters)
