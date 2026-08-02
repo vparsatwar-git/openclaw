@@ -171,6 +171,34 @@ describe("opencode provider plugin", () => {
         },
       } as never),
     ).toBeUndefined();
+    expect(
+      provider.resolveSyntheticAuth?.({
+        provider: "opencode",
+        modelId: "unknown-free-model",
+        providerConfig: {
+          models: [
+            {
+              id: "unknown-free-model",
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
+        },
+      } as never),
+    ).toBeUndefined();
+    expect(
+      provider.resolveSyntheticAuth?.({
+        provider: "opencode",
+        modelId: "gpt-5.5",
+        providerConfig: {
+          models: [
+            {
+              id: "gpt-5.5",
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
+        },
+      } as never),
+    ).toBeUndefined();
   });
 
   it("keeps OpenCode Zen catalog coverage aligned with the curated seed", async () => {

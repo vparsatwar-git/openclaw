@@ -200,6 +200,12 @@ function normalizeOpencodeModelId(modelId: string | undefined): string | undefin
     : normalized;
 }
 
+function hasZeroInputCost(cost: ModelDefinitionConfig["cost"] | undefined): boolean {
+  return Boolean(
+    cost && cost.input === 0 && (cost.tieredPricing?.every((tier) => tier.input === 0) ?? true),
+  );
+}
+
 export function resolveOpencodeZenSyntheticAuth(params: {
   modelId?: string;
   providerConfig?: ModelProviderConfig;
@@ -218,10 +224,11 @@ export function resolveOpencodeZenSyntheticAuth(params: {
   ) {
     return undefined;
   }
-  const cost =
-    configuredModel?.cost ?? (normalizedModelId ? MODEL_COSTS[normalizedModelId] : undefined);
-  const hasPaidInputTier = cost?.tieredPricing?.some((tier) => tier.input > 0) ?? false;
-  if (!cost || cost.input > 0 || hasPaidInputTier) {
+  const catalogCost = normalizedModelId ? MODEL_COSTS[normalizedModelId] : undefined;
+  if (!hasZeroInputCost(catalogCost)) {
+    return undefined;
+  }
+  if (configuredModel?.cost && !hasZeroInputCost(configuredModel.cost)) {
     return undefined;
   }
   // OpenCode's official client sends this public key and disables models with
