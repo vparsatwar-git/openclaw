@@ -1000,6 +1000,17 @@ describe("redactSensitiveText", () => {
     );
   });
 
+  it("masks cloud signed URL credential params without known token prefixes", () => {
+    const input =
+      "callback https://example.test/oauth?x-amz-credential=AKIAIOSFODNN7EXAMPLE%2F20260802%2Fus-east-1%2Fs3%2Faws4_request&x-amz-signature=abc123xyz&x-goog-credential=svc%40project.iam.gserviceaccount.com%2F20260802%2Fauto%2Fstorage%2Fgoog4_request&x-goog-signature=googsig123&state=visible";
+    const output = redactSensitiveText(input, { mode: "tools" });
+    expect(output).toBe(
+      "callback https://example.test/oauth?x-amz-credential=AKIAIO…uest&x-amz-signature=***&x-goog-credential=svc%40…uest&x-goog-signature=***&state=visible",
+    );
+    expect(output).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(output).not.toContain("goog4_request&x-goog-signature=googsig123");
+  });
+
   it("masks canonical URL auth aliases in form bodies without consuming safe fields", () => {
     const input =
       "sig=short-sig-123&x-api-key=short-key-123&x-access-token=short-at-123&x-auth-token=short-authtok&safe=value";
