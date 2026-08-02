@@ -335,11 +335,11 @@ function matchArgPattern(argPattern: string, argv: string[], platform?: string |
     sep === "\x00" ? renderGeneratedArgPatternSubject(argv) : argv.slice(1).join(sep);
   try {
     // Safety-check via compileSafeRegexDetailed (nested-repetition / invalid).
-    // That helper trims before compiling, which would change whitespace semantics
-    // of legacy allowlist entries. Reject unsafe patterns, then compile the
-    // original argPattern text so match behavior stays exact.
+    // That helper trims before compiling. Reject only unsafe/invalid patterns,
+    // then compile the original argPattern text so match behavior stays exact
+    // (including blank/whitespace-only raw sources that are valid JS regexes).
     const safety = compileSafeRegexDetailed(argPattern);
-    if (!safety.regex) {
+    if (!safety.regex && safety.reason !== "empty") {
       if (safety.reason === "unsafe-nested-repetition") {
         console.warn("[exec-approvals] Rejected argPattern with unsafe nested repetition");
       }

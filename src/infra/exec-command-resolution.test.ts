@@ -672,6 +672,24 @@ describe("exec-command-resolution", () => {
       }
     });
 
+    it("preserves blank and whitespace-only raw argPatterns (legacy JS RegExp)", () => {
+      // Empty string is falsy at matchAllowlist and is treated as path-only (legacy).
+      const emptyEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: "",
+      };
+      // Whitespace-only is truthy; compileSafeRegexDetailed reports reason "empty"
+      // after trim, but new RegExp(" ") remains a valid raw pattern.
+      const wsOnly: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: " ",
+      };
+      expect(matchAllowlist([emptyEntry], resolution, ["python3"])).toBe(emptyEntry);
+      expect(matchAllowlist([emptyEntry], resolution, ["python3", "x"])).toBe(emptyEntry);
+      expect(matchAllowlist([wsOnly], resolution, ["python3", " "])).toBe(wsOnly);
+      expect(matchAllowlist([wsOnly], resolution, ["python3", "x"])).toBeNull();
+    });
+
     it("preserves whitespace-sensitive argPattern semantics after safety check", () => {
       const wsEntry: ExecAllowlistEntry = {
         pattern: "/usr/bin/python3",

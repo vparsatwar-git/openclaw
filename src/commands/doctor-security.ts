@@ -13,10 +13,10 @@ import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-sou
 import { resolveGatewayAuth } from "../gateway/auth.js";
 import { isLoopbackHost, resolveGatewayBindHost } from "../gateway/net.js";
 import { resolveExecPolicyScopeSnapshot } from "../infra/exec-approvals-effective.js";
+import { updateExecApprovalsSync } from "../infra/exec-approvals-store.js";
 import {
   loadExecApprovals,
   resolveExecApprovalsDisplayPath,
-  saveExecApprovals,
   type ExecAllowlistEntry,
   type ExecApprovalsFile,
   type ExecAsk,
@@ -54,6 +54,11 @@ function findUnsafeExecApprovalArgPatterns(
       }
       const safety = compileSafeRegexDetailed(argPattern);
       if (safety.regex) {
+        continue;
+      }
+      // compileSafeRegexDetailed trims; blank/whitespace-only raw patterns are
+      // valid JS RegExp sources and must not be treated as doctor-removable.
+      if (safety.reason === "empty") {
         continue;
       }
       findings.push({
@@ -279,13 +284,28 @@ function collectDurableExecApprovalWarnings(params: {
     value.length > 60 ? `${value.slice(0, 57)}...` : value;
 
   if (params.fix) {
-    const before = findUnsafeExecApprovalArgPatterns();
-    if (before.length === 0) {
+    // Filter inside the canonical approvals transaction so concurrent allow/revoke
+    // mutations are not overwritten by a stale full-file replacement.
+    let removed: UnsafeExecArgPatternFinding[] = [];
+    const snapshot = updateExecApprovalsSync({
+      update: (file) => {
+        const result = migrateUnsafeExecApprovalArgPatterns(file);
+        removed = result.removed;
+        if (result.removed.length === 0) {
+          return null;
+        }
+        return result.file;
+      },
+    });
+    if (removed.length === 0) {
       return [];
     }
-    const { removed, file } = migrateUnsafeExecApprovalArgPatterns();
-    if (removed.length > 0) {
-      saveExecApprovals(file);
+    if (!snapshot) {
+      return [
+        `- WARNING: could not apply exec-approval argPattern cleanup (file changed concurrently).`,
+        `  File: ${displayPath}`,
+        `  Re-run ${formatCliCommand("openclaw doctor --fix")} to retry.`,
+      ];
     }
     const lines: string[] = [
       `- FIXED: removed ${removed.length} persisted exec-approval argPattern(s) that the runtime ReDoS guard rejects.`,

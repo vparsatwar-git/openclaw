@@ -43,6 +43,23 @@ console.log("  argv ' script.py ' =>", withWs?.argPattern ?? withWs);
 const trimmedWouldMatch = compileSafeRegexDetailed(" script\\.py ").regex?.test("script.py");
 console.log("  trimmed-compile would match bare script.py =>", trimmedWouldMatch);
 
+console.log("4) Blank / whitespace-only legacy patterns");
+const empty = matchAllowlist([{ pattern: "/usr/bin/python3", argPattern: "" }], resolution, [
+  "python3",
+  "x",
+]);
+const ws = matchAllowlist([{ pattern: "/usr/bin/python3", argPattern: " " }], resolution, [
+  "python3",
+  " ",
+]);
+const wsMiss = matchAllowlist([{ pattern: "/usr/bin/python3", argPattern: " " }], resolution, [
+  "python3",
+  "x",
+]);
+console.log("  empty argPattern path-only =>", empty?.argPattern === "" || empty?.pattern);
+console.log("  whitespace-only match space argv =>", ws?.argPattern);
+console.log("  whitespace-only miss bare x =>", wsMiss);
+
 console.warn = orig;
 
 const ok =
@@ -51,7 +68,10 @@ const ok =
   safe?.argPattern === "^script\\.py$" &&
   noWs === null &&
   withWs?.argPattern === " script\\.py " &&
-  trimmedWouldMatch === true;
+  trimmedWouldMatch === true &&
+  empty?.pattern === "/usr/bin/python3" &&
+  ws?.argPattern === " " &&
+  wsMiss === null;
 
 console.log(ok ? "RESULT: PASS" : "RESULT: FAIL");
 process.exit(ok ? 0 : 1);

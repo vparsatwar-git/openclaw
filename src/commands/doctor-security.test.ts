@@ -891,4 +891,41 @@ describe("noteSecurityWarnings gateway exposure", () => {
       },
     );
   });
+
+  it("does not warn or remove blank/whitespace-only argPatterns (legacy valid regex)", async () => {
+    await withExecApprovalsFile(
+      {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              {
+                pattern: "/usr/bin/python3",
+                argPattern: "   ",
+                source: "allow-always",
+              },
+              {
+                pattern: "/bin/echo",
+                argPattern: "",
+                source: "allow-always",
+              },
+            ],
+          },
+        },
+      },
+      async () => {
+        await noteSecurityWarnings({} as OpenClawConfig);
+        expect(lastMessage()).not.toContain("persisted exec-approval argPattern");
+
+        note.mockClear();
+        await noteSecurityWarnings({} as OpenClawConfig, { fix: true });
+        expect(lastMessage()).not.toContain("FIXED");
+        expect(lastMessage()).not.toContain("persisted exec-approval argPattern");
+
+        const { loadExecApprovals } = await import("../infra/exec-approvals-store.js");
+        const file = loadExecApprovals();
+        expect(file.agents?.main?.allowlist).toHaveLength(2);
+      },
+    );
+  });
 });
