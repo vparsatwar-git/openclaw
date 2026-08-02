@@ -211,7 +211,7 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: forwarding-routed approver-restricted native approval capability factory.
       // +1: shared inbound-event delivery correlation factory for channel plugins.
       // +1: queryInstructionTemplate embedding provider option (#79702).
-      4823,
+      4822,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -254,7 +254,7 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: forwarding-routed approver-restricted native approval capability factory.
       // +1: shared inbound-event delivery correlation factory for channel plugins.
       // +1: queryInstructionTemplate embedding provider option (#79702).
-      2900,
+      2899,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
