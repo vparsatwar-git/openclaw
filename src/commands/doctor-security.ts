@@ -16,6 +16,9 @@ import { resolveExecPolicyScopeSnapshot } from "../infra/exec-approvals-effectiv
 import {
   loadExecApprovals,
   resolveExecApprovalsDisplayPath,
+  saveExecApprovals,
+  type ExecAllowlistEntry,
+  type ExecApprovalsFile,
   type ExecAsk,
   type ExecMode,
   type ExecSecurity,
@@ -24,6 +27,85 @@ import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provi
 import { hasConfiguredPlaintextSecretValue } from "../secrets/secret-value.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import { collectExecFilesystemPolicyDriftHits } from "../security/exec-filesystem-policy.js";
+import { compileSafeRegexDetailed, type SafeRegexRejectReason } from "../security/safe-regex.js";
+
+/** One persisted allowlist entry whose argPattern is rejected by the ReDoS guard. */
+type UnsafeExecArgPatternFinding = {
+  scope: string;
+  pattern: string;
+  argPattern: string;
+  reason: SafeRegexRejectReason;
+  entryId?: string;
+};
+
+/** Scans persisted exec-approvals allowlists for argPatterns the runtime ReDoS guard rejects. */
+function findUnsafeExecApprovalArgPatterns(
+  file: ExecApprovalsFile = loadExecApprovals(),
+): UnsafeExecArgPatternFinding[] {
+  const findings: UnsafeExecArgPatternFinding[] = [];
+  const visit = (scope: string, allowlist: readonly ExecAllowlistEntry[] | undefined) => {
+    if (!allowlist) {
+      return;
+    }
+    for (const entry of allowlist) {
+      const argPattern = entry.argPattern;
+      if (typeof argPattern !== "string" || argPattern.length === 0) {
+        continue;
+      }
+      const safety = compileSafeRegexDetailed(argPattern);
+      if (safety.regex) {
+        continue;
+      }
+      findings.push({
+        scope,
+        pattern: entry.pattern,
+        argPattern,
+        reason: safety.reason ?? "invalid-regex",
+        ...(entry.id !== undefined ? { entryId: entry.id } : {}),
+      });
+    }
+  };
+  for (const [agentId, agent] of Object.entries(file.agents ?? {})) {
+    visit(`agents.${agentId}`, agent?.allowlist);
+  }
+  return findings;
+}
+
+/**
+ * Removes only allowlist entries whose argPattern the runtime ReDoS guard rejects.
+ * Used by `openclaw doctor --fix` so upgrades do not leave silent authorization misses.
+ */
+function migrateUnsafeExecApprovalArgPatterns(file: ExecApprovalsFile = loadExecApprovals()): {
+  removed: UnsafeExecArgPatternFinding[];
+  file: ExecApprovalsFile;
+} {
+  const findings = findUnsafeExecApprovalArgPatterns(file);
+  if (findings.length === 0) {
+    return { removed: [], file };
+  }
+  const unsafeKeys = new Set(
+    findings.map((f) => `${f.scope}\0${f.pattern}\0${f.argPattern}\0${f.entryId ?? ""}`),
+  );
+  const nextAgents: NonNullable<ExecApprovalsFile["agents"]> = { ...(file.agents ?? {}) };
+  for (const [agentId, agent] of Object.entries(file.agents ?? {})) {
+    if (!agent?.allowlist?.length) {
+      continue;
+    }
+    const scope = `agents.${agentId}`;
+    nextAgents[agentId] = {
+      ...agent,
+      allowlist: agent.allowlist.filter((entry) => {
+        const argPattern = entry.argPattern;
+        if (typeof argPattern !== "string" || argPattern.length === 0) {
+          return true;
+        }
+        const key = `${scope}\0${entry.pattern}\0${argPattern}\0${entry.id ?? ""}`;
+        return !unsafeKeys.has(key);
+      }),
+    };
+  }
+  return { removed: findings, file: { ...file, agents: nextAgents } };
+}
 
 function collectImplicitHeartbeatDirectPolicyWarnings(cfg: OpenClawConfig): string[] {
   const warnings: string[] = [];
@@ -187,9 +269,66 @@ function collectExecPolicyConflictWarnings(cfg: OpenClawConfig): string[] {
   return warnings;
 }
 
-function collectDurableExecApprovalWarnings(cfg: OpenClawConfig): string[] {
-  void cfg;
-  return [];
+function collectDurableExecApprovalWarnings(params: {
+  cfg: OpenClawConfig;
+  fix?: boolean;
+}): string[] {
+  void params.cfg;
+  const displayPath = resolveExecApprovalsDisplayPath();
+  const preview = (value: string): string =>
+    value.length > 60 ? `${value.slice(0, 57)}...` : value;
+
+  if (params.fix) {
+    const before = findUnsafeExecApprovalArgPatterns();
+    if (before.length === 0) {
+      return [];
+    }
+    const { removed, file } = migrateUnsafeExecApprovalArgPatterns();
+    if (removed.length > 0) {
+      saveExecApprovals(file);
+    }
+    const lines: string[] = [
+      `- FIXED: removed ${removed.length} persisted exec-approval argPattern(s) that the runtime ReDoS guard rejects.`,
+      `  File: ${displayPath}`,
+    ];
+    for (const finding of removed.slice(0, 8)) {
+      lines.push(
+        `  - ${finding.scope}: pattern=${JSON.stringify(preview(finding.pattern))} argPattern=${JSON.stringify(preview(finding.argPattern))} (${finding.reason})`,
+      );
+    }
+    if (removed.length > 8) {
+      lines.push(`  - ...and ${removed.length - 8} more`);
+    }
+    lines.push(
+      "  Removed entries will never match at runtime (unsafe nested repetition or invalid regex).",
+      "  If a command is still needed, re-approve it via the normal allow-always path so a safe pattern is stored.",
+      `  Re-run ${formatCliCommand("openclaw doctor")} to confirm this warning is gone.`,
+    );
+    return lines;
+  }
+
+  const findings = findUnsafeExecApprovalArgPatterns();
+  if (findings.length === 0) {
+    return [];
+  }
+  const lines: string[] = [
+    `- WARNING: ${findings.length} persisted exec-approval argPattern(s) are unsafe (nested repetition or invalid regex) and will never match at runtime.`,
+    `  File: ${displayPath}`,
+  ];
+  for (const finding of findings.slice(0, 8)) {
+    lines.push(
+      `  - ${finding.scope}: pattern=${JSON.stringify(preview(finding.pattern))} argPattern=${JSON.stringify(preview(finding.argPattern))} (${finding.reason})`,
+    );
+  }
+  if (findings.length > 8) {
+    lines.push(`  - ...and ${findings.length - 8} more`);
+  }
+  lines.push(
+    `  Fix: ${formatCliCommand("openclaw doctor --fix")} removes only those rejected entries (does not broaden allowlists).`,
+    "  After fix, re-approve any still-needed commands via the normal allow-always path.",
+    `  Re-run ${formatCliCommand("openclaw doctor")} to confirm this warning is gone.`,
+  );
+  return lines;
 }
 
 function collectExecFilesystemPolicyWarnings(cfg: OpenClawConfig): string[] {
@@ -253,6 +392,7 @@ function collectPlaintextConfigSecretWarnings(cfg: OpenClawConfig): string[] {
 export async function collectSecurityWarnings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
+  options: { fix?: boolean } = {},
 ): Promise<string[]> {
   const warnings: string[] = [];
 
@@ -268,7 +408,7 @@ export async function collectSecurityWarnings(
   warnings.push(...collectExecPolicyConflictWarnings(cfg));
   warnings.push(...collectExecFilesystemPolicyWarnings(cfg));
   warnings.push(...collectPlaintextConfigSecretWarnings(cfg));
-  warnings.push(...collectDurableExecApprovalWarnings(cfg));
+  warnings.push(...collectDurableExecApprovalWarnings({ cfg, fix: options.fix }));
 
   // Network exposure needs auth proof before doctor can treat non-loopback bind as intentional.
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
@@ -449,8 +589,13 @@ export async function collectSecurityWarnings(
 }
 
 /** Emits security warnings plus the deep audit follow-up command. */
-export async function noteSecurityWarnings(cfg: OpenClawConfig) {
-  const warnings = await collectSecurityWarnings(cfg);
+export async function noteSecurityWarnings(
+  cfg: OpenClawConfig,
+  options: { fix?: boolean; env?: NodeJS.ProcessEnv } = {},
+) {
+  const warnings = await collectSecurityWarnings(cfg, options.env ?? process.env, {
+    fix: options.fix,
+  });
   if (warnings.length > 0) {
     warnings.push(`- Run: ${formatCliCommand("openclaw security audit --deep")}`);
     note(warnings.join("\n"), "Security");
