@@ -401,6 +401,10 @@ export async function incrementCompactionCount(params: {
     updates.transcriptBytesCompactionSessionId = normalizeOptionalString(
       transcriptBytesCompactionSessionId,
     );
+  } else {
+    updates.transcriptBytesCompactionBytes = undefined;
+    updates.transcriptBytesCompactionThreshold = undefined;
+    updates.transcriptBytesCompactionSessionId = undefined;
   }
   const nextEntry = projectCanonicalSessionEntryShape({ ...entry, ...updates });
   sessionStore[sessionKey] = nextEntry;

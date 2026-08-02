@@ -343,11 +343,14 @@ describe("incrementCompactionCount", () => {
     });
   });
 
-  it("does not write byte-triggered metadata for ordinary token compactions", async () => {
+  it("clears stale byte-triggered metadata for ordinary token compactions", async () => {
     const sessionEntry = {
       sessionId: "session",
       updatedAt: 1,
       compactionCount: 0,
+      transcriptBytesCompactionBytes: 1234,
+      transcriptBytesCompactionThreshold: 100,
+      transcriptBytesCompactionSessionId: "session",
     };
     const sessionStore = { main: sessionEntry };
 
@@ -359,8 +362,8 @@ describe("incrementCompactionCount", () => {
       tokensAfter: 42,
     });
 
-    expect(sessionStore.main).not.toHaveProperty("transcriptBytesCompactionBytes");
-    expect(sessionStore.main).not.toHaveProperty("transcriptBytesCompactionThreshold");
-    expect(sessionStore.main).not.toHaveProperty("transcriptBytesCompactionSessionId");
+    expect(sessionStore.main.transcriptBytesCompactionBytes).toBeUndefined();
+    expect(sessionStore.main.transcriptBytesCompactionThreshold).toBeUndefined();
+    expect(sessionStore.main.transcriptBytesCompactionSessionId).toBeUndefined();
   });
 });
