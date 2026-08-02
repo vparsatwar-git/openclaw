@@ -24,6 +24,7 @@ import type {
 import { revokeMcpAppModelContext } from "./mcp-app-model-context.js";
 import {
   buildMcpRequesterRuntimeCacheKey,
+  buildMcpStaticHarnessRuntimeCacheKey,
   partitionMcpServersByConnectionScope,
 } from "./mcp-connection-resolver.js";
 
@@ -295,6 +296,69 @@ export function createSessionMcpRuntimeManager(
         await lifecycle.enforceRequesterRuntimeCap(params.sessionId, runtimeKey);
       }
       return scopedRuntime;
+    },
+    async getOrCreateStaticScoped(params) {
+      // Static-only path for shared-thread harnesses on a scoped-allowlist turn:
+      // open just the named static servers under a dedicated key so we never
+      // create or dispose the bare-sessionId static runtime (`getOrCreate`).
+      const includeServerNames = params.includeServerNames;
+      if (!includeServerNames || includeServerNames.size === 0) {
+        return undefined;
+      }
+      const idleTtlMs = resolveSessionMcpRuntimeIdleTtlMs();
+      await lifecycle.sweepIdleRuntimes();
+      if (idleTtlMs > 0) {
+        lifecycle.ensureIdleSweepTimer();
+      }
+      if (params.sessionKey) {
+        store.sessionIdBySessionKey.set(params.sessionKey, params.sessionId);
+      }
+      // Session tool overrides decide the declared set exactly as they do for
+      // `getOrCreate`/`getOrCreateRequesterScoped`: a server disabled for the
+      // session must not be openable through the harness bridge either.
+      const fullConfig = loadSessionMcpConfig({
+        workspaceDir: params.workspaceDir,
+        cfg: params.cfg,
+        logDiagnostics: false,
+        manifestRegistry: params.manifestRegistry,
+        toolOverrides: params.toolOverrides,
+      });
+      // Never open a requester-scoped server here (those stay on their own path).
+      const { staticServers } = partitionMcpServersByConnectionScope(fullConfig.loaded.mcpServers);
+      const declaredStatic = new Set(Object.keys(staticServers));
+      const openServerNames = new Set(
+        [...includeServerNames].filter((serverName) => declaredStatic.has(serverName)),
+      );
+      if (openServerNames.size === 0) {
+        return undefined;
+      }
+      // Safe names from the FULL declared set so tool names match the live runtime.
+      const safeServerNamesByServer = assignSafeServerNames(
+        Object.keys(fullConfig.loaded.mcpServers),
+      );
+      const runtimeKey = buildMcpStaticHarnessRuntimeCacheKey({
+        sessionId: params.sessionId,
+        serverNames: openServerNames,
+      });
+      const staticRuntime = await install.getOrCreateRuntimeEntry({
+        runtimeKey,
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        workspaceDir: params.workspaceDir,
+        agentDir: params.agentDir,
+        cfg: params.cfg,
+        manifestRegistry: params.manifestRegistry,
+        idleTtlMs,
+        includeServerNames: openServerNames,
+        safeServerNamesByServer,
+        toolOverrides: params.toolOverrides,
+      });
+      // The server set is part of the key, so turns with different allowlists
+      // install different variants. Bound them with the same per-session cap the
+      // requester path uses: it counts every runtime key for the session except
+      // the bare-sessionId one, and only evicts lease-free variants.
+      await lifecycle.enforceRequesterRuntimeCap(params.sessionId, runtimeKey);
+      return staticRuntime;
     },
     rememberAdvertisedScopedCatalog: lifecycle.rememberAdvertisedScopedCatalog,
     getAdvertisedScopedCatalog: lifecycle.getAdvertisedScopedCatalog,
