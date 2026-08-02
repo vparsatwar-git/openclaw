@@ -21,7 +21,7 @@ export function createExtensionMemoryVitestConfig(
       isolate: true,
       name: "extension-memory",
       passWithNoTests: true,
-      setupFiles: ["test/setup.extensions.ts"],
+      setupFiles: ["test/setup.extensions.ts", "test/setup.extension-memory.ts"],
     },
   );
 }
