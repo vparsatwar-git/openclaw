@@ -2081,6 +2081,49 @@ describe("runSetupWizard", () => {
     expect(opts.openaiApiKey).toBe("sk-flag-value");
   });
 
+  it("runs an explicit auth choice when keeping the existing model config", async () => {
+    const existingConfig: OpenClawConfig = {
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.5" } },
+        entries: { main: { default: true } },
+      },
+    };
+    readConfigFileSnapshot.mockResolvedValue(configSnapshot(existingConfig));
+    const select = vi.fn(async ({ message }: WizardSelectParams<unknown>) =>
+      message === "Setup mode" ? "keep-model" : "quickstart",
+    ) as unknown as WizardPrompter["select"];
+
+    await runSetupWizard(
+      {
+        acceptRisk: true,
+        authChoice: "google-api-key",
+        installDaemon: false,
+        skipChannels: true,
+        skipSkills: true,
+        skipSearch: true,
+        skipHealth: true,
+        skipUi: true,
+        workspace: await makeCaseDir("keep-model-explicit-auth-"),
+      },
+      createRuntime(),
+      buildWizardPrompter({ select }),
+    );
+
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Setup mode", initialValue: "keep-model" }),
+    );
+    expect(applyAuthChoice).toHaveBeenCalledTimes(1);
+    const call = getMockCallArg(applyAuthChoice, 0, 0, "explicit auth choice");
+    expect((call as { authChoice?: string }).authChoice).toBe("google-api-key");
+    expect(
+      (
+        (call as { config: OpenClawConfig }).config.agents?.defaults?.model as {
+          primary?: string;
+        }
+      )?.primary,
+    ).toBe("openai/gpt-5.5");
+  });
+
   it("passes preserveExistingDefaultModel to applyAuthChoice to protect existing default model", async () => {
     applyAuthChoice.mockReset();
     applyAuthChoice.mockImplementationOnce(async (args) => ({
