@@ -1,5 +1,6 @@
 /** Session update helpers for skill snapshots, compaction, and lifecycle hooks. */
 import crypto from "node:crypto";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   type ExecPolicyOverrides,
@@ -322,6 +323,12 @@ export async function incrementCompactionCount(params: {
   tokensAfter?: number;
   /** Session id after compaction when a context engine changed identity. */
   newSessionId?: string;
+  /** Last byte-triggered preflight compaction active transcript size, in bytes. */
+  transcriptBytesCompactionBytes?: number;
+  /** Byte threshold used for the last byte-triggered preflight compaction. */
+  transcriptBytesCompactionThreshold?: number;
+  /** Session id whose transcript size was recorded after the byte compaction. */
+  transcriptBytesCompactionSessionId?: string;
 }): Promise<number | undefined> {
   const {
     agentId,
@@ -334,6 +341,9 @@ export async function incrementCompactionCount(params: {
     amount = 1,
     tokensAfter,
     newSessionId,
+    transcriptBytesCompactionBytes,
+    transcriptBytesCompactionThreshold,
+    transcriptBytesCompactionSessionId,
   } = params;
   if (!sessionStore || !sessionKey) {
     return undefined;
@@ -369,6 +379,28 @@ export async function incrementCompactionCount(params: {
     updates.cacheWrite = undefined;
   } else if (incrementBy > 0) {
     updates.totalTokensFresh = false;
+  }
+  const normalizedTranscriptBytesCompactionBytes =
+    typeof transcriptBytesCompactionBytes === "number" &&
+    Number.isFinite(transcriptBytesCompactionBytes) &&
+    transcriptBytesCompactionBytes >= 0
+      ? Math.floor(transcriptBytesCompactionBytes)
+      : undefined;
+  const normalizedTranscriptBytesCompactionThreshold =
+    typeof transcriptBytesCompactionThreshold === "number" &&
+    Number.isFinite(transcriptBytesCompactionThreshold) &&
+    transcriptBytesCompactionThreshold > 0
+      ? Math.floor(transcriptBytesCompactionThreshold)
+      : undefined;
+  if (
+    normalizedTranscriptBytesCompactionBytes !== undefined &&
+    normalizedTranscriptBytesCompactionThreshold !== undefined
+  ) {
+    updates.transcriptBytesCompactionBytes = normalizedTranscriptBytesCompactionBytes;
+    updates.transcriptBytesCompactionThreshold = normalizedTranscriptBytesCompactionThreshold;
+    updates.transcriptBytesCompactionSessionId = normalizeOptionalString(
+      transcriptBytesCompactionSessionId,
+    );
   }
   const nextEntry = projectCanonicalSessionEntryShape({ ...entry, ...updates });
   sessionStore[sessionKey] = nextEntry;

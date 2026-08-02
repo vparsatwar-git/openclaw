@@ -364,6 +364,53 @@ type SessionTranscriptUsageSnapshot = {
 const TRANSCRIPT_OUTPUT_READ_BUFFER_TOKENS = 8192;
 const SQLITE_USAGE_TAIL_MAX_EVENTS = 512;
 const FALLBACK_TRANSCRIPT_BYTES_PER_TOKEN = 4;
+// A byte-triggered compaction can leave the successor transcript above the
+// configured threshold. Retry only after material growth instead of compacting
+// again on every turn.
+const TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_BYTES = 1024 * 1024;
+const TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_RATIO = 0.1;
+
+function resolveTranscriptBytesCompactionRetryAfterBytes(previousBytes: number): number {
+  return Math.max(
+    previousBytes + TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_BYTES,
+    Math.ceil(previousBytes * (1 + TRANSCRIPT_BYTES_COMPACTION_RETRY_GROWTH_RATIO)),
+  );
+}
+
+function shouldSuppressTranscriptBytesCompactionRetry(params: {
+  entry: SessionEntry;
+  activeTranscriptBytes?: number;
+  maxActiveTranscriptBytes?: number;
+  activeTranscriptSessionId?: string;
+}): boolean {
+  const previousBytes = params.entry.transcriptBytesCompactionBytes;
+  const previousThreshold = params.entry.transcriptBytesCompactionThreshold;
+  if (
+    typeof params.activeTranscriptBytes !== "number" ||
+    !Number.isFinite(params.activeTranscriptBytes) ||
+    typeof params.maxActiveTranscriptBytes !== "number" ||
+    !Number.isFinite(params.maxActiveTranscriptBytes) ||
+    typeof previousBytes !== "number" ||
+    !Number.isFinite(previousBytes) ||
+    typeof previousThreshold !== "number" ||
+    !Number.isFinite(previousThreshold) ||
+    previousThreshold !== params.maxActiveTranscriptBytes
+  ) {
+    return false;
+  }
+
+  const previousSessionId = normalizeOptionalString(
+    params.entry.transcriptBytesCompactionSessionId,
+  );
+  const currentSessionId = normalizeOptionalString(params.activeTranscriptSessionId);
+  if (!previousSessionId || !currentSessionId || previousSessionId !== currentSessionId) {
+    return false;
+  }
+
+  return (
+    params.activeTranscriptBytes < resolveTranscriptBytesCompactionRetryAfterBytes(previousBytes)
+  );
+}
 
 function deriveTranscriptUsageSnapshot(
   snapshot:
@@ -762,10 +809,21 @@ export async function runPreflightCompactionIfNeeded(params: {
       : undefined;
   const activeTranscriptBytes =
     transcriptUsageTokens?.transcriptByteSize ?? transcriptSizeSnapshot?.byteSize;
-  const shouldCompactByTranscriptBytes =
+  const activeTranscriptSessionId = normalizeOptionalString(entry.sessionId);
+  const rawShouldCompactByTranscriptBytes =
     typeof activeTranscriptBytes === "number" &&
     typeof maxActiveTranscriptBytes === "number" &&
     activeTranscriptBytes >= maxActiveTranscriptBytes;
+  const suppressTranscriptBytesCompaction =
+    rawShouldCompactByTranscriptBytes &&
+    shouldSuppressTranscriptBytesCompactionRetry({
+      entry,
+      activeTranscriptBytes,
+      maxActiveTranscriptBytes,
+      activeTranscriptSessionId,
+    });
+  const shouldCompactByTranscriptBytes =
+    rawShouldCompactByTranscriptBytes && !suppressTranscriptBytesCompaction;
   if (isCodexRuntime && !shouldCompactByTranscriptBytes) {
     // Codex owns native-thread token pressure; OpenClaw owns the host transcript byte fuse
     // that bounds fresh-thread bootstrap seeds.
@@ -820,7 +878,8 @@ export async function runPreflightCompactionIfNeeded(params: {
       `promptTokensEst=${promptTokenEstimate ?? "undefined"} ` +
       `activeTranscriptBytes=${activeTranscriptBytes ?? "undefined"} ` +
       `maxActiveTranscriptBytes=${maxActiveTranscriptBytes ?? "undefined"} ` +
-      `sizeTrigger=${shouldCompactByTranscriptBytes}`,
+      `sizeTrigger=${shouldCompactByTranscriptBytes} ` +
+      `sizeRetrySuppressed=${suppressTranscriptBytesCompaction}`,
   );
 
   const shouldCompactByTokens = shouldRunPreflightCompaction({
@@ -832,6 +891,15 @@ export async function runPreflightCompactionIfNeeded(params: {
     minimumThresholdTokens: serverCompactionThreshold,
   });
   const shouldCompact = shouldCompactByTokens || shouldCompactByTranscriptBytes;
+  if (suppressTranscriptBytesCompaction) {
+    logVerbose(
+      `preflightCompaction byte trigger suppressed: sessionKey=${params.sessionKey} ` +
+        `activeTranscriptBytes=${activeTranscriptBytes ?? "undefined"} ` +
+        `maxActiveTranscriptBytes=${maxActiveTranscriptBytes ?? "undefined"} ` +
+        `previousActiveTranscriptBytes=${entry.transcriptBytesCompactionBytes ?? "undefined"} ` +
+        `sessionId=${activeTranscriptSessionId ?? "undefined"}`,
+    );
+  }
   if (!shouldCompact) {
     return entry ?? params.sessionEntry;
   }
@@ -941,6 +1009,22 @@ export async function runPreflightCompactionIfNeeded(params: {
       throw new Error(`Preflight compaction required but failed: ${reason}`);
     }
 
+    const postCompactionSessionId =
+      compactionTrigger === "transcript_bytes"
+        ? (normalizeOptionalString(result.result?.sessionId) ?? activeTranscriptSessionId)
+        : undefined;
+    const postCompactionTranscriptBytes =
+      compactionTrigger === "transcript_bytes" && postCompactionSessionId
+        ? readSessionLogSnapshot({
+            agentId: compactionAgentId,
+            sessionId: postCompactionSessionId,
+            sessionKey: compactionSessionKey,
+            storePath: compactionStorePath,
+            includeByteSize: true,
+            includeUsage: false,
+          }).byteSize
+        : undefined;
+
     await deps.incrementCompactionCount({
       agentId: compactionAgentId,
       cfg: params.cfg,
@@ -950,7 +1034,20 @@ export async function runPreflightCompactionIfNeeded(params: {
       storePath: compactionStorePath,
       tokensAfter: result.result?.tokensAfter,
       newSessionId: result.result?.sessionId,
+      transcriptBytesCompactionBytes: postCompactionTranscriptBytes,
+      transcriptBytesCompactionThreshold:
+        compactionTrigger === "transcript_bytes" ? maxActiveTranscriptBytes : undefined,
+      transcriptBytesCompactionSessionId: postCompactionSessionId,
     });
+    if (compactionTrigger === "transcript_bytes") {
+      logVerbose(
+        `preflightCompaction transcript byte result: sessionKey=${params.sessionKey} ` +
+          `activeTranscriptBytesBefore=${activeTranscriptBytes ?? "undefined"} ` +
+          `activeTranscriptBytesAfter=${postCompactionTranscriptBytes ?? "undefined"} ` +
+          `maxActiveTranscriptBytes=${maxActiveTranscriptBytes ?? "undefined"} ` +
+          `sessionId=${postCompactionSessionId ?? "undefined"}`,
+      );
+    }
     await appendPostCompactionRefreshPrompt({
       cfg: params.cfg,
       followupRun: params.followupRun,
