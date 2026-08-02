@@ -38,9 +38,21 @@ const SEARCH_CACHE = new Map<
   string,
   { value: Record<string, unknown>; expiresAt: number; insertedAt: number }
 >();
+/**
+ * One cached scrape result plus the provenance the result itself cannot express.
+ *
+ * `finalUrl` carries either a URL Firecrawl reported or the request URL the parser fell back to,
+ * and the two are indistinguishable once stored: Firecrawl may report a source URL whose text
+ * equals the request. Recording which one it was at parse time keeps the cache-hit rebind from
+ * having to guess.
+ */
+type ScrapeCacheEntry = {
+  result: Record<string, unknown>;
+  finalUrlReportedByProvider: boolean;
+};
 const SCRAPE_CACHE = new Map<
   string,
-  { value: Record<string, unknown>; expiresAt: number; insertedAt: number }
+  { value: ScrapeCacheEntry; expiresAt: number; insertedAt: number }
 >();
 const DEFAULT_SEARCH_COUNT = 5;
 const DEFAULT_SCRAPE_MAX_CHARS = 50_000;
@@ -50,6 +62,26 @@ const FIRECRAWL_SELF_HOSTED_PRIVATE_ERROR =
   "Firecrawl custom baseUrl must target a private or internal self-hosted endpoint.";
 const FIRECRAWL_HTTP_PRIVATE_ERROR =
   "Firecrawl HTTP baseUrl must target a private or internal self-hosted endpoint. Use https:// for public hosts.";
+
+/**
+ * Canonicalizes one URL-valued cache-key dimension.
+ *
+ * `normalizeCacheKey` deliberately preserves case, because a composed key mixes dimensions
+ * whose case is significant (paths, query values, model ids). URL-valued dimensions are the
+ * exception: RFC 3986 §3.1/§6.2.2.1 make scheme and host case-insensitive, so leaving them
+ * raw splits one resource across several cache entries. The owner of a key applies the rule to
+ * its own URL dimension, so it lives with that key rather than inside `normalizeCacheKey`.
+ *
+ * Unparseable input is returned untouched: this runs while composing a cache key, before the
+ * request that is entitled to reject a bad URL, so it must never be the thing that throws.
+ */
+function canonicalizeUrlCacheDimension(value: string): string {
+  try {
+    return new URL(value).href;
+  } catch {
+    return value;
+  }
+}
 
 type FirecrawlEndpointMode = "selfHosted" | "strict";
 type FirecrawlResolvedEndpoint = {
@@ -498,6 +530,28 @@ function resolveScrapeData(payload: Record<string, unknown>): Record<string, unk
   return {};
 }
 
+/**
+ * Reads the source URL Firecrawl reported for a scrape, or `undefined` when it reported none.
+ *
+ * The scrape result's `finalUrl` falls back to the request URL when this returns `undefined`, so
+ * callers that must tell a provider statement from an echo of their own input ask here rather than
+ * comparing the stored strings: Firecrawl is free to report a source URL equal to the request.
+ */
+function readFirecrawlReportedSourceUrl(payload: Record<string, unknown>): string | undefined {
+  const data = resolveScrapeData(payload);
+  const metadata =
+    data.metadata && typeof data.metadata === "object"
+      ? (data.metadata as Record<string, unknown>)
+      : undefined;
+  if (typeof metadata?.sourceURL === "string" && metadata.sourceURL) {
+    return metadata.sourceURL;
+  }
+  if (typeof data.url === "string" && data.url) {
+    return data.url;
+  }
+  return undefined;
+}
+
 export function parseFirecrawlScrapePayload(params: {
   payload: Record<string, unknown>;
   url: string;
@@ -539,10 +593,7 @@ export function parseFirecrawlScrapePayload(params: {
       : undefined;
   return {
     url: params.url,
-    finalUrl:
-      (typeof metadata?.sourceURL === "string" && metadata.sourceURL) ||
-      (typeof data.url === "string" && data.url) ||
-      params.url,
+    finalUrl: readFirecrawlReportedSourceUrl(params.payload) ?? params.url,
     ...(status !== undefined ? { status } : {}),
     ...(title ? { title } : {}),
     extractor: "firecrawl",
@@ -557,6 +608,35 @@ export function parseFirecrawlScrapePayload(params: {
     length: wrappedText.length,
     text: wrappedText,
     ...(warning ? { warning } : {}),
+  };
+}
+
+/**
+ * Rebinds a cached scrape result onto the URL the current caller asked for.
+ *
+ * The scrape cache key canonicalizes its URL dimension, so one entry now serves every
+ * case-equivalent spelling of the same resource. Two fields in a stored result echo the request
+ * that populated it: `url` is the requested URL verbatim, and `finalUrl` falls back to it when
+ * Firecrawl reports no source URL of its own. Replaying those would hand a later caller the first
+ * caller's spelling, so both echoes are re-bound to the current request.
+ *
+ * Whether `finalUrl` is such an echo is read from the entry's recorded provenance, not from
+ * `finalUrl === storedUrl`: Firecrawl may report a source URL whose text equals the request that
+ * populated the entry, and that value is the provider's statement about the resource. It is left
+ * untouched.
+ */
+function rebindScrapeRequestUrl(
+  entry: ScrapeCacheEntry,
+  requestUrl: string,
+): Record<string, unknown> {
+  const storedUrl = entry.result.url;
+  if (typeof storedUrl !== "string" || storedUrl === requestUrl) {
+    return entry.result;
+  }
+  return {
+    ...entry.result,
+    url: requestUrl,
+    ...(entry.finalUrlReportedByProvider ? {} : { finalUrl: requestUrl }),
   };
 }
 
@@ -586,7 +666,7 @@ export async function runFirecrawlScrape(
   const cacheKey = normalizeCacheKey(
     JSON.stringify({
       type: "firecrawl-scrape",
-      url: params.url,
+      url: canonicalizeUrlCacheDimension(params.url),
       extractMode: params.extractMode,
       baseUrl,
       onlyMainContent,
@@ -598,7 +678,7 @@ export async function runFirecrawlScrape(
   );
   const cached = readCache(SCRAPE_CACHE, cacheKey);
   if (cached) {
-    return { ...cached.value, cached: true };
+    return { ...rebindScrapeRequestUrl(cached.value, params.url), cached: true };
   }
 
   const endpoint = await resolveEndpoint(baseUrl, "/v2/scrape");
@@ -647,7 +727,10 @@ export async function runFirecrawlScrape(
   writeCache(
     SCRAPE_CACHE,
     cacheKey,
-    result,
+    {
+      result,
+      finalUrlReportedByProvider: readFirecrawlReportedSourceUrl(payload) !== undefined,
+    },
     resolveCacheTtlMs(undefined, DEFAULT_CACHE_TTL_MINUTES),
   );
   return result;
@@ -655,11 +738,13 @@ export async function runFirecrawlScrape(
 
 export const testing = {
   assertFirecrawlScrapeTargetAllowed,
+  canonicalizeUrlCacheDimension,
   parseFirecrawlScrapePayload,
   postFirecrawlJson,
   readFirecrawlJsonResponse,
   resolveEndpoint,
   validateFirecrawlBaseUrl,
   resolveSearchItems,
+  SCRAPE_CACHE,
 };
 export { testing as __testing };
