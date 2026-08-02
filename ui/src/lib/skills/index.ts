@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "@openclaw/normalization-core";
 import {
   ClawHubTrustErrorCodes,
   readClawHubTrustErrorDetails,
@@ -9,6 +10,7 @@ import type {
   SkillStatusEntry,
   SkillStatusReport,
 } from "../../api/types.ts";
+import { redactToolDetail } from "../browser-redact.ts";
 import {
   normalizeSkillApiKeyReplacement,
   runSkillConfigMutation,
@@ -157,8 +159,6 @@ function setSkillMessage(state: SkillsState, key: string, message: SkillMessage)
   state.skillMessages = { ...state.skillMessages, [key]: message };
 }
 
-const getErrorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 function getClawHubTrustDetailsFromError(err: unknown) {
   if (!err || typeof err !== "object" || !("details" in err)) {
     return undefined;
@@ -208,16 +208,12 @@ function currentSkillCardCacheKey(state: SkillsState, skillKey: string): string 
   return skill ? skillCardCacheKey(skill) : undefined;
 }
 
-function skillsAgentParams(agentId: string | null | undefined): {
-  agentId?: string;
-} {
+function skillsAgentParams(agentId: string | null | undefined): { agentId?: string } {
   const normalized = agentId?.trim();
   return normalized ? { agentId: normalized } : {};
 }
 
-function stateSkillsAgentParams(state: Pick<SkillsState, "skillsAgentId">): {
-  agentId?: string;
-} {
+function stateSkillsAgentParams(state: Pick<SkillsState, "skillsAgentId">): { agentId?: string } {
   const agentId = state.skillsAgentId?.trim();
   return agentId ? { agentId } : {};
 }
@@ -348,7 +344,7 @@ export async function loadSkills(
     if (!isCurrent()) {
       return;
     }
-    state.skillsError = getErrorMessage(err);
+    state.skillsError = formatErrorMessage(err, { redact: redactToolDetail });
   } finally {
     // A transient disconnect invalidates the result, not this invocation's
     // loading ownership. Source/scope identity still protects newer loads.
@@ -454,20 +450,14 @@ export async function loadSkillCard(state: SkillsState, skillKey: string) {
       typeof response.content === "string" &&
       currentSkillCardCacheKey(state, skillKey) === cacheKey
     ) {
-      state.skillCardContents = {
-        ...state.skillCardContents,
-        [skillKey]: response.content,
-      };
-      state.skillCardContentKeys = {
-        ...state.skillCardContentKeys,
-        [skillKey]: cacheKey,
-      };
+      state.skillCardContents = { ...state.skillCardContents, [skillKey]: response.content };
+      state.skillCardContentKeys = { ...state.skillCardContentKeys, [skillKey]: cacheKey };
     }
   } catch (err) {
     if (isSkillsAgentScopeCurrent(state, agentScope)) {
       state.skillCardErrors = {
         ...state.skillCardErrors,
-        [skillKey]: getErrorMessage(err),
+        [skillKey]: formatErrorMessage(err, { redact: redactToolDetail }),
       };
     }
   } finally {
@@ -511,7 +501,7 @@ async function loadClawHubSecurityVerdicts(state: SkillsState, report: SkillStat
       return;
     }
     state.clawhubVerdicts = {};
-    state.clawhubVerdictsError = getErrorMessage(err);
+    state.clawhubVerdictsError = formatErrorMessage(err, { redact: redactToolDetail });
   } finally {
     if (isSkillsAgentScopeCurrent(state, agentScope)) {
       state.clawhubVerdictsLoading = false;
@@ -564,7 +554,7 @@ async function runSkillMutation(
     ) {
       return;
     }
-    const message = getErrorMessage(err);
+    const message = formatErrorMessage(err, { redact: redactToolDetail });
     state.skillsError = message;
     setSkillMessage(state, skillKey, {
       kind: "error",
@@ -675,7 +665,7 @@ export async function loadClawHubDetail(
       state.clawhubDetail = res ?? null;
     },
     (err) => {
-      state.clawhubDetailError = getErrorMessage(err);
+      state.clawhubDetailError = formatErrorMessage(err, { redact: redactToolDetail });
     },
     () => {
       state.clawhubDetailLoading = false;
@@ -743,7 +733,10 @@ export async function installFromClawHub(
         kind: "error",
         text: needsAcknowledgement
           ? formatClawHubAcknowledgementMessage(trustDetails?.warning)
-          : formatClawHubInstallMessage(getErrorMessage(err), trustDetails?.warning),
+          : formatClawHubInstallMessage(
+              formatErrorMessage(err, { redact: redactToolDetail }),
+              trustDetails?.warning,
+            ),
         ...(needsAcknowledgement ? { acknowledgeSlug: slug } : {}),
         ...(needsAcknowledgement && trustDetails?.version
           ? { acknowledgeVersion: trustDetails.version }
