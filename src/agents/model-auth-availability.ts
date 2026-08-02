@@ -14,17 +14,18 @@ import type {
   ProviderModelRouteSource,
 } from "../plugin-sdk/provider-model-types.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { resolveRuntimeSyntheticAuthCandidateRefs } from "../plugins/synthetic-auth.runtime.js";
+import type {
+  ProviderResolveSyntheticAuthContext,
+  ProviderSyntheticAuthResult,
+} from "../plugins/provider-external-auth.types.js";
+import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
-import {
-  isConfiguredAwsSdkAuthProfileForProvider,
-  getRuntimeAuthProfileStoreSnapshot,
-  resolveAuthProfileEligibility,
-} from "./auth-profiles.js";
 import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import { resolveExternalCliAuthProfiles } from "./auth-profiles/external-cli-sync.js";
 import {
   type AuthProfileOrderResolution,
+  isConfiguredAwsSdkAuthProfileForProvider,
+  resolveAuthProfileEligibility,
   resolveAuthProfileOrderWithMetadata,
 } from "./auth-profiles/order.js";
 import {
@@ -32,18 +33,22 @@ import {
   resolveSecretRefReadOnlyAvailability,
   resolveStoredCredentialReadOnlyAvailability,
 } from "./auth-profiles/read-only-availability.js";
+import { getRuntimeAuthProfileStoreSnapshot } from "./auth-profiles/runtime-snapshots.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
-import { resolveProviderEnvAuthLookupMaps } from "./model-auth-env-vars.js";
+import {
+  listProviderEnvAuthLookupKeys,
+  resolveProviderEnvAuthLookupMaps,
+} from "./model-auth-env-vars.js";
 import { resolveProviderEnvAuthEvidence } from "./model-auth-env.js";
 import { isKnownEnvApiKeyMarker, isSecretRefHeaderValueMarker } from "./model-auth-markers.js";
 import {
-  hasUsableCustomProviderApiKey,
-  hasRuntimeAvailableProviderAuth,
   hasSyntheticLocalProviderAuthConfig,
+  hasUsableCustomProviderApiKey,
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
-} from "./model-auth.js";
+} from "./model-auth-provider-config.js";
+import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import {
   createOpenAIModelRoutesResolver,
@@ -65,7 +70,6 @@ import {
 } from "./provider-model-route-auth.js";
 
 const OPENAI_PROVIDER_ID = "openai";
-const CODEX_RUNTIME_PROVIDER_ID = "codex";
 const OPENAI_CODEX_RESPONSES_API = "openai-chatgpt-responses";
 
 export type ModelAuthAvailability = boolean | undefined;
@@ -90,6 +94,7 @@ export type ModelAuthAvailabilityEvaluation = {
   evidence?: ModelAuthAvailabilityEvidence;
 };
 export type ModelAuthAvailabilityResolver = {
+  providerDiscoveryProviderIds: readonly string[];
   evaluateModelAuth(
     provider: string,
     ref?: ModelAuthAvailabilityRef,
@@ -112,8 +117,9 @@ type CreateModelAuthAvailabilityResolverParams = {
   externalCliProviderIds?: readonly string[];
   routeResolverFactory?: typeof createOpenAIModelRoutesResolver;
   allowPreparedRuntimeAuth?: boolean;
-  resolveRuntimeAuthAvailability?: typeof hasRuntimeAvailableProviderAuth;
-  runtimeSyntheticAuthCandidateRefs?: readonly string[];
+  resolveProviderSyntheticAuth?: (
+    params: ProviderResolveSyntheticAuthContext,
+  ) => ProviderSyntheticAuthResult | null | undefined;
 };
 
 type AuthTarget = ModelAuthAvailabilityRef & {
@@ -269,22 +275,6 @@ export function createModelAuthAvailabilityResolver(
     config: params.cfg,
     env,
   });
-  const resolveRuntimeAuthAvailability =
-    params.resolveRuntimeAuthAvailability ?? hasRuntimeAvailableProviderAuth;
-  const runtimeSyntheticAuthCandidates = new Set(
-    (
-      params.runtimeSyntheticAuthCandidateRefs ??
-      (params.syntheticAuthProviderRefs === undefined
-        ? resolveRuntimeSyntheticAuthCandidateRefs({
-            config: params.cfg,
-            workspaceDir: params.workspaceDir,
-            env,
-            index: params.metadataSnapshot?.index,
-            registryDiagnostics: params.metadataSnapshot?.registryDiagnostics,
-          })
-        : [])
-    ).map(normalizeProviderIdForAuth),
-  );
   const envCache = new Map<string, ReturnType<typeof resolveProviderEnvAuthEvidence>>();
   const orderCache = new Map<string, AuthProfileOrderResolution>();
   const normalizeProvider = (provider: string) => {
@@ -293,6 +283,12 @@ export function createModelAuthAvailabilityResolver(
   };
   const providerConfig = (provider: string) =>
     resolveMergedModelProviderConfig(params.cfg, provider);
+  const resolveProviderSyntheticAuth =
+    params.resolveProviderSyntheticAuth ??
+    ((context: ProviderResolveSyntheticAuthContext) =>
+      resolveProviderPolicySurface(context.provider, {
+        manifestRegistry: params.metadataSnapshot?.manifestRegistry,
+      })?.resolveSyntheticAuth?.(context));
   const prepareAuthTarget = (provider: string, ref: ModelAuthAvailabilityRef): AuthTarget => {
     const configured = providerConfig(provider);
     const configuredModelId = ref.modelId
@@ -554,14 +550,8 @@ export function createModelAuthAvailabilityResolver(
       const managed = typeof apiKey === "string" && isSecretRefHeaderValueMarker(apiKey);
       return {
         availability: managed
-          ? hasRuntimeAvailableProviderAuth({
-              provider,
-              modelApi: target.api ?? undefined,
-              cfg: params.cfg,
-              workspaceDir: params.workspaceDir,
-              env,
-              allowPluginSyntheticAuth: false,
-            }) || undefined
+          ? Boolean(resolveManagedSecretRefRuntimeProviderAuth({ provider, cfg: params.cfg })) ||
+            undefined
           : undefined,
         selectedAuthMode: configuredBearerMode,
         evidence: managed ? "runtime" : "synthetic",
@@ -576,14 +566,9 @@ export function createModelAuthAvailabilityResolver(
         };
       }
       const available = resolveSecretRefReadOnlyAvailability(apiKeyRef, params.cfg, env);
-      const runtimeAvailable = hasRuntimeAvailableProviderAuth({
-        provider,
-        modelApi: target.api ?? undefined,
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        env,
-        allowPluginSyntheticAuth: false,
-      });
+      const runtimeAvailable = Boolean(
+        resolveManagedSecretRefRuntimeProviderAuth({ provider, cfg: params.cfg }),
+      );
       return {
         availability: runtimeAvailable ? true : available,
         selectedAuthMode: configuredBearerMode,
@@ -626,18 +611,14 @@ export function createModelAuthAvailabilityResolver(
       : undefined;
     if (
       provider !== OPENAI_PROVIDER_ID &&
-      provider !== CODEX_RUNTIME_PROVIDER_ID &&
+      provider !== "codex" &&
       modelId &&
-      (params.syntheticAuthProviderRefs === undefined
-        ? runtimeSyntheticAuthCandidates.has(normalizeProvider(provider))
-        : synthetic.has(normalizeProvider(provider))) &&
-      resolveRuntimeAuthAvailability({
+      synthetic.has(normalizeProvider(provider)) &&
+      resolveProviderSyntheticAuth({
+        config: params.cfg,
         provider,
         modelId,
-        modelApi: target.api ?? undefined,
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        env,
+        providerConfig: configured,
       })
     ) {
       return { availability: true, evidence: "synthetic" };
@@ -1046,7 +1027,50 @@ export function createModelAuthAvailabilityResolver(
       selectedRoute,
     };
   };
+  const providerDiscoveryProviderIds = new Set<string>();
+  const addProviderDiscoveryProviderId = (provider: string | undefined) => {
+    if (!provider) {
+      return;
+    }
+    const normalized = normalizeProvider(provider);
+    if (normalized) {
+      providerDiscoveryProviderIds.add(normalized);
+    }
+  };
+  for (const credential of Object.values(store.profiles)) {
+    addProviderDiscoveryProviderId(credential.provider);
+  }
+  for (const profile of Object.values(params.cfg.auth?.profiles ?? {})) {
+    addProviderDiscoveryProviderId(profile.provider);
+  }
+  for (const provider of listProviderEnvAuthLookupKeys({ envCandidateMap, authEvidenceMap })) {
+    if (envAuth(provider)) {
+      addProviderDiscoveryProviderId(provider);
+    }
+  }
+  for (const plugin of params.metadataSnapshot?.index?.plugins ?? []) {
+    if (
+      !plugin.enabled ||
+      !(plugin.syntheticAuthRefs ?? []).some((ref) =>
+        synthetic.has(normalizeProviderIdForAuth(ref)),
+      )
+    ) {
+      continue;
+    }
+    for (const provider of [
+      ...(plugin.contributions?.providers ?? []),
+      ...(plugin.contributions?.modelCatalogProviders ?? []),
+    ]) {
+      addProviderDiscoveryProviderId(provider);
+    }
+  }
+  if (synthetic.has("codex")) {
+    addProviderDiscoveryProviderId(OPENAI_PROVIDER_ID);
+  }
   return {
+    providerDiscoveryProviderIds: [...providerDiscoveryProviderIds].toSorted((left, right) =>
+      left.localeCompare(right),
+    ),
     evaluateModelAuth,
     resolveProviderAuthAvailability,
     hasSyntheticAuth: (provider) =>

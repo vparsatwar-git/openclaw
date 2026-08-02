@@ -658,17 +658,23 @@ describe("createModelAuthAvailabilityResolver", () => {
   });
 
   it("resolves model-specific synthetic auth for catalog entries", () => {
-    const resolveRuntimeAuthAvailability = vi.fn(
-      (params: { provider: string; modelId?: string }) =>
-        params.provider === "opencode" && params.modelId === "deepseek-v4-flash-free",
+    const resolveProviderSyntheticAuth = vi.fn((params: { provider: string; modelId?: string }) =>
+      params.provider === "opencode" && params.modelId === "deepseek-v4-flash-free"
+        ? {
+            apiKey: "public",
+            source: "OpenCode Zen public key",
+            mode: "api-key" as const,
+            allowPreparedDirect: true as const,
+          }
+        : undefined,
     );
     const resolver = createModelAuthAvailabilityResolver({
       cfg: {},
       authStore: authStore(),
       env: {},
-      runtimeSyntheticAuthCandidateRefs: ["opencode"],
-      resolveRuntimeAuthAvailability,
-    } as never);
+      syntheticAuthProviderRefs: ["opencode"],
+      resolveProviderSyntheticAuth,
+    });
 
     expect(
       resolver.evaluateModelAuth("opencode", {
@@ -683,14 +689,14 @@ describe("createModelAuthAvailabilityResolver", () => {
       }),
     ).toMatchObject({ availability: undefined });
 
-    resolveRuntimeAuthAvailability.mockClear();
+    resolveProviderSyntheticAuth.mockClear();
     expect(
       resolver.evaluateModelAuth("unrelated-provider", {
         modelId: "free-looking-model",
         api: "openai-completions",
       }),
     ).toMatchObject({ availability: undefined });
-    expect(resolveRuntimeAuthAvailability).not.toHaveBeenCalled();
+    expect(resolveProviderSyntheticAuth).not.toHaveBeenCalled();
   });
 
   it("does not let invalid automatic profile evidence block synthetic Codex ownership", () => {
