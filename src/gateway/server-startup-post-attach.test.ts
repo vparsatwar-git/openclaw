@@ -18,6 +18,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { stopLateSidecarsAfterCloseStarted } from "./server-sidecar-stop.js";
 
 const hoisted = vi.hoisted(() => {
   const startPluginServices = vi.fn<() => Promise<PluginServicesHandle | null>>(async () => null);
@@ -1989,10 +1990,12 @@ describe("startGatewayPostAttachRuntime", () => {
   it("stops post-ready sidecars registered after close started", () => {
     const postReadySidecar = { stop: vi.fn() };
 
-    testing.stopPostReadySidecarsAfterCloseStarted({
-      postReadySidecars: [postReadySidecar],
-      closeStarted: true,
-    });
+    stopLateSidecarsAfterCloseStarted(
+      [postReadySidecar],
+      true,
+      "post-ready",
+      { warn: vi.fn() },
+    );
 
     expect(postReadySidecar.stop).toHaveBeenCalledTimes(1);
   });
@@ -2000,12 +2003,50 @@ describe("startGatewayPostAttachRuntime", () => {
   it("keeps post-ready sidecars running when close has not started", () => {
     const postReadySidecar = { stop: vi.fn() };
 
-    testing.stopPostReadySidecarsAfterCloseStarted({
-      postReadySidecars: [postReadySidecar],
-      closeStarted: false,
-    });
+    stopLateSidecarsAfterCloseStarted(
+      [postReadySidecar],
+      false,
+      "post-ready",
+      { warn: vi.fn() },
+    );
 
     expect(postReadySidecar.stop).not.toHaveBeenCalled();
+  });
+
+  it("reports late sidecar stop failures and continues stopping later sidecars", async () => {
+    const synchronousFailure = new Error("synchronous stop failed");
+    const asynchronousFailure = new Error("asynchronous stop failed");
+    const stopWithSynchronousFailure = vi.fn(() => {
+      throw synchronousFailure;
+    });
+    const stopWithAsynchronousFailure = vi.fn(() => Promise.reject(asynchronousFailure));
+    const stopAfterFailures = vi.fn();
+    const log = { warn: vi.fn() };
+
+    stopLateSidecarsAfterCloseStarted(
+      [
+        { stop: stopWithSynchronousFailure },
+        { stop: stopWithAsynchronousFailure },
+        { stop: stopAfterFailures },
+      ],
+      true,
+      "post-ready",
+      log,
+    );
+    await Promise.resolve();
+
+    expect(stopWithSynchronousFailure).toHaveBeenCalledTimes(1);
+    expect(stopWithAsynchronousFailure).toHaveBeenCalledTimes(1);
+    expect(stopAfterFailures).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenNthCalledWith(
+      1,
+      `post-ready sidecar 0 failed to stop after close started: ${String(synchronousFailure)}`,
+    );
+    expect(log.warn).toHaveBeenNthCalledWith(
+      2,
+      `post-ready sidecar 1 failed to stop after close started: ${String(asynchronousFailure)}`,
+    );
   });
 
   it("runs Gmail watcher after sidecars are ready", async () => {
@@ -2539,10 +2580,12 @@ describe("startGatewayPostAttachRuntime", () => {
     });
 
     expect(result.postReadySidecars).toHaveLength(2);
-    testing.stopPostReadySidecarsAfterCloseStarted({
-      postReadySidecars: result.postReadySidecars,
-      closeStarted: true,
-    });
+    stopLateSidecarsAfterCloseStarted(
+      result.postReadySidecars,
+      true,
+      "post-ready",
+      { warn: vi.fn() },
+    );
     releasePostReadyWork();
     await vi.advanceTimersByTimeAsync(1_000);
 
