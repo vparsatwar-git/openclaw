@@ -21,6 +21,7 @@ import {
 import type {
   BootstrapResult,
   ContextEngine,
+  ContextEngineInfo,
   ContextEngineMaintenanceResult,
   IngestBatchResult,
   IngestResult,
@@ -49,12 +50,54 @@ const GUARDED_CONTEXT_ENGINE_METHODS = new Set<PropertyKey>(
 export const CONTEXT_ENGINE_HOST_PARAMS = new Set(
   "sessionKey prompt runtimeSettings sessionTarget runtimeContext".split(" "),
 );
+function wrapContextEngineWithHostParamProjection(engine: ContextEngine): ContextEngine {
+  const removeAfter = getPluginCompatRecord("context-engine-legacy-host-param-default").removeAfter;
+  const accepted = engine.info.acceptedHostParams;
+  const engineRecord = engine as unknown as Record<PropertyKey, unknown>;
+  const wrappedRecord: Record<PropertyKey, unknown> = {};
+  Object.defineProperty(wrappedRecord, "info", { get: () => engine.info });
+  for (const methodName of GUARDED_CONTEXT_ENGINE_METHODS) {
+    const method = engineRecord[methodName];
+    if (typeof method !== "function") {
+      continue;
+    }
+    wrappedRecord[methodName] = (params: Record<string, unknown>) => {
+      // Removal(2026-08-12): undeclared engines get full params. Contract: context-engine-legacy-host-param-default.
+      const useLegacyDefault =
+        removeAfter !== undefined && new Date().toISOString().slice(0, 10) <= removeAfter;
+      const currentAccepted = accepted ?? (useLegacyDefault ? [] : undefined);
+      if (!currentAccepted) {
+        return method.call(engine, params);
+      }
+      const projected = Object.fromEntries(
+        Object.entries(params).filter(
+          ([key]) => currentAccepted.includes(key) || !CONTEXT_ENGINE_HOST_PARAMS.has(key),
+        ),
+      );
+      return method.call(engine, projected);
+    };
+  }
+  if (engine.dispose) {
+    wrappedRecord.dispose = engine.dispose.bind(engine);
+  }
+  return Object.create(engine, Object.getOwnPropertyDescriptors(wrappedRecord)) as ContextEngine;
+}
+
 type ResolvedContextEngineMetadata = {
   owner: string;
   engineId: string;
 };
 
-const resolvedEngineMetadata = new WeakMap<ContextEngine, ResolvedContextEngineMetadata>();
+type RuntimeQuarantineProxyState = {
+  engineId: string;
+  getResolvedFallbackEngine: () => ContextEngine | undefined;
+};
+
+const RESOLVED_CONTEXT_ENGINE_METADATA = new WeakMap<
+  ContextEngine,
+  ResolvedContextEngineMetadata
+>();
+const RUNTIME_QUARANTINE_PROXY_STATE = new WeakMap<ContextEngine, RuntimeQuarantineProxyState>();
 function wrapResolvedContextEngine(
   engine: ContextEngine,
   metadata: ResolvedContextEngineMetadata & {
@@ -62,117 +105,20 @@ function wrapResolvedContextEngine(
     factoryCtx?: ContextEngineFactoryContext;
   },
 ): ContextEngine {
-  const removeAfter = getPluginCompatRecord("context-engine-legacy-host-param-default").removeAfter;
-  const accepted = engine.info.acceptedHostParams;
-  const fallback =
+  const projected = wrapContextEngineWithHostParamProjection(engine);
+  const wrapped =
     metadata.defaultEngineId &&
     metadata.factoryCtx &&
     metadata.engineId !== metadata.defaultEngineId
-      ? { defaultEngineId: metadata.defaultEngineId, factoryCtx: metadata.factoryCtx }
-      : undefined;
-  let fallbackEnginePromise: Promise<ContextEngine> | undefined;
-  let resolvedFallbackEngine: ContextEngine | undefined;
-  const getFallbackEngine = fallback
-    ? () =>
-        (fallbackEnginePromise ??= resolveDefaultContextEngine(
-          fallback.defaultEngineId,
-          fallback.factoryCtx,
-        ).then((resolved) => {
-          resolvedFallbackEngine = resolved;
-          return resolved;
-        }))
-    : undefined;
-  const projectParams = (params: Record<string, unknown>) => {
-    // Removal(2026-08-12): undeclared engines get full params. Contract: context-engine-legacy-host-param-default.
-    const useLegacyDefault =
-      removeAfter !== undefined && new Date().toISOString().slice(0, 10) <= removeAfter;
-    const currentAccepted = accepted ?? (useLegacyDefault ? [] : undefined);
-    return currentAccepted
-      ? Object.fromEntries(
-          Object.entries(params).filter(
-            ([key]) => currentAccepted.includes(key) || !CONTEXT_ENGINE_HOST_PARAMS.has(key),
-          ),
-        )
-      : params;
-  };
-
-  // A fresh target keeps Proxy invariants compatible with frozen engines and private getters.
-  const wrapped = new Proxy(
-    Object.create(engine, { info: { get: () => engine.info } }) as ContextEngine,
-    {
-      get(_target, property) {
-        if (property === "info") {
-          if (!fallback || !getContextEngineQuarantine(metadata.engineId)) {
-            return engine.info;
-          }
-          return (
-            resolvedFallbackEngine?.info ?? {
-              id: fallback.defaultEngineId,
-              name:
-                fallback.defaultEngineId === "legacy"
-                  ? "Legacy Context Engine"
-                  : `${fallback.defaultEngineId} Context Engine`,
-            }
-          );
-        }
-
-        const method = Reflect.get(engine, property, engine);
-        if (typeof method !== "function") {
-          return method;
-        }
-        if (!GUARDED_CONTEXT_ENGINE_METHODS.has(property)) {
-          return method.bind(engine);
-        }
-        if (!fallback || !getFallbackEngine) {
-          return (params: Record<string, unknown>) => method.call(engine, projectParams(params));
-        }
-
-        const methodName = property as GuardedContextEngineMethodName;
-        return async (methodParams: Record<string, unknown>) => {
-          const abortSignal = contextEngineAbortSignal(methodParams);
-          if (abortSignal?.aborted) {
-            const reason = abortSignal.reason;
-            throw reason instanceof Error
-              ? reason
-              : createAbortError(
-                  typeof reason === "string" && reason
-                    ? reason
-                    : "Context engine operation aborted.",
-                );
-          }
-          const invokeFallback = () =>
-            invokeFallbackContextEngineMethod({ getFallbackEngine, methodName, methodParams });
-          if (getContextEngineQuarantine(metadata.engineId)) {
-            // Runtime failures downgrade future guarded calls for this process.
-            return await invokeFallback();
-          }
-
-          try {
-            return await method.call(engine, projectParams(methodParams));
-          } catch (error) {
-            if (isContextEngineAbortRejection(error, abortSignal)) {
-              // Abort is caller intent, not engine instability; never quarantine for it.
-              throw error;
-            }
-            recordContextEngineQuarantine({
-              engineId: metadata.engineId,
-              owner: metadata.owner,
-              operation: methodName,
-              error,
-              defaultEngineId: fallback.defaultEngineId,
-            });
-            if (methodName === "compact" || methodName === "prepareSubagentSpawn") {
-              throw error;
-            }
-            return await invokeFallback().catch(() => {
-              throw error;
-            });
-          }
-        };
-      },
-    },
-  );
-  resolvedEngineMetadata.set(wrapped, metadata);
+      ? wrapContextEngineWithRuntimeQuarantine({
+          engine: projected,
+          engineId: metadata.engineId,
+          owner: metadata.owner,
+          defaultEngineId: metadata.defaultEngineId,
+          factoryCtx: metadata.factoryCtx,
+        })
+      : projected;
+  RESOLVED_CONTEXT_ENGINE_METADATA.set(wrapped, metadata);
   return wrapped;
 }
 
@@ -257,7 +203,10 @@ function getContextEngineQuarantine(engineId: string): ContextEngineRuntimeQuara
 export function listContextEngineQuarantines(): ContextEngineRuntimeQuarantine[] {
   const quarantines = Array.from(
     contextEngineRegistryState.quarantinedEngines.values(),
-    ({ failedAt, ...quarantine }) => ({ ...quarantine, failedAt: new Date(failedAt) }),
+    ({ failedAt, ...quarantine }) => ({
+      ...quarantine,
+      failedAt: new Date(failedAt),
+    }),
   );
   const seenEngineIds = new Set(quarantines.map((entry) => entry.engineId));
   return quarantines.concat(
@@ -363,15 +312,30 @@ export function clearContextEnginesForOwner(owner: string): void {
 export function resolveContextEngineOwnerPluginId(
   engine: ContextEngine | undefined | null,
 ): string | undefined {
-  const metadata = engine ? resolvedEngineMetadata.get(engine) : undefined;
-  // Quarantined work belongs to its core-owned fallback, never the disabled plugin.
-  const owner =
-    metadata && !getContextEngineQuarantine(metadata.engineId) ? metadata.owner : undefined;
+  const owner = engine && resolveEffectiveContextEngineMetadata(engine)?.owner;
   if (!owner?.startsWith("plugin:")) {
     return undefined;
   }
   const pluginId = owner.slice("plugin:".length).trim();
   return pluginId || undefined;
+}
+
+function resolveEffectiveContextEngineMetadata(
+  engine: ContextEngine,
+): ResolvedContextEngineMetadata | undefined {
+  const quarantineState = RUNTIME_QUARANTINE_PROXY_STATE.get(engine);
+  if (quarantineState && getContextEngineQuarantine(quarantineState.engineId)) {
+    // After quarantine, metadata follows the resolved fallback so plugin-scoped operations do not
+    // keep attributing work to a disabled engine.
+    const fallbackEngine = quarantineState.getResolvedFallbackEngine();
+    return (
+      (fallbackEngine ? RESOLVED_CONTEXT_ENGINE_METADATA.get(fallbackEngine) : undefined) ?? {
+        owner: CORE_CONTEXT_ENGINE_OWNER,
+        engineId: quarantineState.engineId,
+      }
+    );
+  }
+  return RESOLVED_CONTEXT_ENGINE_METADATA.get(engine);
 }
 
 function describeResolvedContextEngineContractError(
@@ -413,7 +377,10 @@ function describeResolvedContextEngineContractError(
 }
 
 const CONTEXT_ENGINE_FALLBACK_RESULTS = {
-  bootstrap: { bootstrapped: false, reason: "context engine downgraded to legacy" },
+  bootstrap: {
+    bootstrapped: false,
+    reason: "context engine downgraded to legacy",
+  },
   maintain: {
     changed: false,
     bytesFreed: 0,
@@ -430,10 +397,14 @@ const CONTEXT_ENGINE_FALLBACK_RESULTS = {
 };
 
 function contextEngineAbortSignal(methodParams: unknown): AbortSignal | undefined {
-  const signal = (methodParams as { abortSignal?: unknown } | null | undefined)?.abortSignal;
-  return signal && typeof signal === "object" && "aborted" in signal
-    ? (signal as AbortSignal)
-    : undefined;
+  if (!methodParams || typeof methodParams !== "object") {
+    return undefined;
+  }
+  const signal = (methodParams as { abortSignal?: unknown }).abortSignal;
+  if (signal && typeof signal === "object" && "aborted" in signal) {
+    return signal as AbortSignal;
+  }
+  return undefined;
 }
 
 function isContextEngineAbortRejection(error: unknown, signal: AbortSignal | undefined): boolean {
@@ -471,6 +442,97 @@ async function invokeFallbackContextEngineMethod(params: {
   return fallbackResult ? { ...fallbackResult } : undefined;
 }
 
+function wrapContextEngineWithRuntimeQuarantine(params: {
+  engine: ContextEngine;
+  engineId: string;
+  owner: string;
+  defaultEngineId: string;
+  factoryCtx: ContextEngineFactoryContext;
+}): ContextEngine {
+  let fallbackEnginePromise: Promise<ContextEngine> | undefined;
+  let resolvedFallbackEngine: ContextEngine | undefined;
+  const getFallbackEngine = () => {
+    fallbackEnginePromise ??= resolveDefaultContextEngine(
+      params.defaultEngineId,
+      params.factoryCtx,
+    ).then((engine) => {
+      resolvedFallbackEngine = engine;
+      return engine;
+    });
+    return fallbackEnginePromise;
+  };
+  const fallbackInfo = (): ContextEngineInfo =>
+    resolvedFallbackEngine?.info ?? {
+      id: params.defaultEngineId,
+      name:
+        params.defaultEngineId === "legacy"
+          ? "Legacy Context Engine"
+          : `${params.defaultEngineId} Context Engine`,
+    };
+  const isQuarantined = () => Boolean(getContextEngineQuarantine(params.engineId));
+
+  const proxy = new Proxy(params.engine, {
+    get(target, property, receiver) {
+      if (property === "info" && isQuarantined()) {
+        return fallbackInfo();
+      }
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== "function" || !GUARDED_CONTEXT_ENGINE_METHODS.has(property)) {
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+
+      const methodName = property as GuardedContextEngineMethodName;
+      return async (methodParams: unknown) => {
+        const abortSignal = contextEngineAbortSignal(methodParams);
+        if (abortSignal?.aborted) {
+          const reason = abortSignal.reason;
+          throw reason instanceof Error
+            ? reason
+            : createAbortError(
+                typeof reason === "string" && reason ? reason : "Context engine operation aborted.",
+              );
+        }
+        const invokeFallback = () =>
+          invokeFallbackContextEngineMethod({
+            getFallbackEngine,
+            methodName,
+            methodParams,
+          });
+        if (isQuarantined()) {
+          // Runtime failures downgrade future guarded calls for this process.
+          return await invokeFallback();
+        }
+
+        try {
+          return await (value as (methodParams: unknown) => unknown).call(target, methodParams);
+        } catch (error) {
+          if (isContextEngineAbortRejection(error, abortSignal)) {
+            // Abort is caller intent, not engine instability; never quarantine for it.
+            throw error;
+          }
+          recordContextEngineQuarantine({
+            engineId: params.engineId,
+            owner: params.owner,
+            operation: methodName,
+            error,
+            defaultEngineId: params.defaultEngineId,
+          });
+          if (methodName === "compact" || methodName === "prepareSubagentSpawn") {
+            throw error;
+          }
+          return await invokeFallback().catch(() => {
+            throw error;
+          });
+        }
+      };
+    },
+  });
+  RUNTIME_QUARANTINE_PROXY_STATE.set(proxy, {
+    engineId: params.engineId,
+    getResolvedFallbackEngine: () => resolvedFallbackEngine,
+  });
+  return proxy;
+}
 // ---------------------------------------------------------------------------
 // Resolution
 // ---------------------------------------------------------------------------

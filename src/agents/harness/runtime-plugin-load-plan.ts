@@ -13,6 +13,7 @@ import {
   resolveBundledProviderCompatPluginIds,
   resolveOwningPluginIdsForProviderRef,
 } from "../../plugins/providers.js";
+import { listSelectedMemoryRolePluginIds } from "../../plugins/slot-resolution.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import { normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { isCliRuntimeAliasForProvider } from "../model-runtime-aliases.js";
@@ -43,30 +44,35 @@ function restrictiveAllowlistOmitsPlugin(config: OpenClawConfig | undefined, plu
 
 function resolveSelectedMemoryPluginIds(params: {
   config: OpenClawConfig | undefined;
+  agentId?: string;
   workspaceDir: string;
 }): string[] {
   const registry = loadPluginRegistrySnapshot(params);
   const plugins = normalizePluginsConfigWithRegistry(params.config?.plugins, registry);
-  const memorySlot = plugins.slots.memory;
-  if (
-    typeof memorySlot !== "string" ||
-    restrictiveAllowlistOmitsPlugin(params.config, memorySlot)
-  ) {
-    return [];
-  }
-  const plugin = registry.plugins.find((entry) => entry.pluginId === memorySlot);
-  if (!plugin?.startup.memory) {
-    return [];
-  }
-  return resolveEffectivePluginActivationState({
-    id: plugin.pluginId,
-    origin: plugin.origin,
-    config: plugins,
-    rootConfig: params.config,
-    enabledByDefault: isPluginEnabledByDefaultForPlatform(plugin),
-  }).activated
-    ? [plugin.pluginId]
-    : [];
+  const selectedMemoryPluginIds = params.config
+    ? listSelectedMemoryRolePluginIds({ cfg: params.config, agentId: params.agentId })
+    : [plugins.slots["memory.recall"]];
+  return dedupePluginIds(
+    selectedMemoryPluginIds.filter((pluginId): pluginId is string => typeof pluginId === "string"),
+  ).filter((pluginId) => {
+    if (restrictiveAllowlistOmitsPlugin(params.config, pluginId)) {
+      return false;
+    }
+    if (pluginId === "memory-core") {
+      return true;
+    }
+    const plugin = registry.plugins.find((entry) => entry.pluginId === pluginId);
+    if (!plugin?.startup.memory) {
+      return false;
+    }
+    return resolveEffectivePluginActivationState({
+      id: plugin.pluginId,
+      origin: plugin.origin,
+      config: plugins,
+      rootConfig: params.config,
+      enabledByDefault: isPluginEnabledByDefaultForPlatform(plugin),
+    }).activated;
+  });
 }
 
 /** Resolve manifest owners required by one selected non-core harness runtime. */
@@ -177,6 +183,14 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
   const pluginIds = [...basePluginIds, ...memoryPluginIds];
   const forceActivatedPluginIds = [...memoryPluginIds];
   for (const selection of params.selections) {
+    const selectionMemoryPluginIds = resolveSelectedMemoryPluginIds({
+      config: params.config,
+      agentId: selection.agentId,
+      workspaceDir: params.workspaceDir,
+    });
+    pluginIds.push(...selectionMemoryPluginIds);
+    forceActivatedPluginIds.push(...selectionMemoryPluginIds);
+
     const runtime = resolveSelectedRuntime(selection, config);
     if (!requiresAgentHarnessPluginSelection(selection, config)) {
       continue;

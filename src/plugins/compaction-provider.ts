@@ -1,14 +1,14 @@
 import type {
   CompactionProvider,
   RegisteredCompactionProvider,
-} from "./registry-contribution-types.js";
+} from "./compaction-provider.types.js";
 import {
   assertDirectPluginRegistrationReplacement,
   requireActivePluginRegistry,
   resolveDirectPluginRegistrationOwner,
 } from "./runtime.js";
 
-export type { CompactionProvider } from "./registry-contribution-types.js";
+export type { CompactionProvider } from "./compaction-provider.types.js";
 
 const getProviders = () => requireActivePluginRegistry().compactionProviders;
 
@@ -50,6 +50,26 @@ export function listRegisteredCompactionProviders(): RegisteredCompactionProvide
   return [...getProviders()];
 }
 
+export function resolveCompactionProviderIdForOwnerPlugin(
+  ownerPluginId: string,
+): string | undefined {
+  const ownerEntries = listRegisteredCompactionProviders()
+    .filter((entry) => entry.ownerPluginId === ownerPluginId)
+    .toSorted((left, right) => left.provider.id.localeCompare(right.provider.id));
+  return (
+    ownerEntries.find((entry) => entry.provider.id === ownerPluginId)?.provider.id ??
+    (ownerEntries.length === 1 ? ownerEntries[0]?.provider.id : undefined)
+  );
+}
+
 export function clearCompactionProviders(): void {
   getProviders().length = 0;
+}
+
+export function restoreRegisteredCompactionProviders(
+  entries: RegisteredCompactionProvider[],
+): void {
+  const providers = getProviders();
+  providers.length = 0;
+  providers.push(...entries);
 }

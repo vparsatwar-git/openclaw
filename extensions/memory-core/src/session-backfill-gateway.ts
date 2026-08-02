@@ -5,9 +5,11 @@ import {
   errorShape,
   type GatewayRequestHandlerOptions,
 } from "openclaw/plugin-sdk/gateway-runtime";
-import { resolveSessionAgentIds } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import {
+  resolveMemoryDreamingPluginConfig,
+  resolveSessionAgentIds,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryRemDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
-import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
@@ -101,7 +103,8 @@ function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const remConfig = resolveMemoryRemDreamingConfig({
     cfg: config,
-    pluginConfig: resolvePluginConfigObject(config, "memory-core"),
+    pluginConfig: resolveMemoryDreamingPluginConfig(config, { agentId }),
+    agentId,
   });
   return {
     workspaceDir,

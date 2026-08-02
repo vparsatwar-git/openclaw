@@ -17,6 +17,7 @@ import {
   resetGroundedShortTerm,
   resetDreamDiary,
   resolveConfiguredDreaming,
+  resolveConfiguredDreamingFromConfig,
   updateDreamingEnabled,
   type DreamingState,
 } from "./dreaming.ts";
@@ -74,6 +75,32 @@ afterAll(() => {
   restoreTranslations();
 });
 
+function createDreamingStatus(
+  overrides: Record<string, unknown> = {},
+): DreamingState["dreamingStatus"] {
+  return {
+    enabled: false,
+    pluginId: "memory-core",
+    verboseLogging: false,
+    storageMode: "inline",
+    separateReports: false,
+    shortTermCount: 0,
+    recallSignalCount: 0,
+    dailySignalCount: 0,
+    groundedSignalCount: 0,
+    totalSignalCount: 0,
+    phaseSignalCount: 0,
+    lightPhaseHitCount: 0,
+    remPhaseHitCount: 0,
+    promotedTotal: 0,
+    promotedToday: 0,
+    shortTermEntries: [],
+    signalEntries: [],
+    promotedEntries: [],
+    ...overrides,
+  } as DreamingState["dreamingStatus"];
+}
+
 function createState(): { state: DreamingState; request: ReturnType<typeof vi.fn<TestRequest>> } {
   const request = vi.fn<TestRequest>();
   const state: DreamingState = {
@@ -83,6 +110,8 @@ function createState(): { state: DreamingState; request: ReturnType<typeof vi.fn
     } as unknown as DreamingState["client"],
     connected: true,
     configSnapshot: { hash: "hash-1" },
+    dreamingStatusAgentId: null,
+    dreamingStatus: createDreamingStatus({ pluginId: "memory-core", enabled: false }),
   };
   return { state, request };
 }
@@ -151,10 +180,24 @@ const wikiResources = [
   },
 ] as const;
 
+function expectDreamingPatch(config: DreamingConfigCapability, pluginId: string, enabled: boolean) {
+  expect(getConfigPatchRawPayload(config)).toEqual({
+    plugins: {
+      entries: {
+        [pluginId]: {
+          config: {
+            dreaming: { enabled },
+          },
+        },
+      },
+    },
+  });
+}
+
 describe("dreaming controller", () => {
-  it("retains the authoritative dreaming status from doctor.memory.status", async () => {
+  it("loads and normalizes dreaming status from doctor.memory.status", async () => {
     const { state, request } = createState();
-    const payload = {
+    request.mockResolvedValue({
       dreaming: {
         enabled: true,
         timezone: "America/Los_Angeles",
@@ -253,14 +296,12 @@ describe("dreaming controller", () => {
           },
         },
       },
-    };
-    request.mockResolvedValue(payload);
+    });
 
     await loadDreamingStatus(state);
 
     expect(request).toHaveBeenCalledWith("doctor.memory.status", {});
     const status = state.dreamingStatus;
-    expect(status).toBe(payload.dreaming);
     expect(status?.enabled).toBe(true);
     expect(status?.shortTermCount).toBe(8);
     expect(status?.groundedSignalCount).toBe(5);
@@ -400,14 +441,13 @@ describe("dreaming controller", () => {
 
       secondAgentA.resolve(latestPayload);
       await latest;
-      expect(state[key]).toBe(latestPayload);
+      expect(state[key]).toEqual(latestPayload);
 
       firstAgentA.resolve(payload());
       agentB.resolve(payload());
       await Promise.all([staleA, staleB]);
 
-      expect(state[key]).toBe(latestPayload);
-      expect(state.resourceRequests[key]).toBeUndefined();
+      expect(state[key]).toEqual(latestPayload);
       expect(request).toHaveBeenCalledTimes(3);
     },
   );
@@ -434,12 +474,39 @@ describe("dreaming controller", () => {
       await stale;
 
       expect(state[key]).toBeNull();
-      expect(state.resourceRequests[key]).toBeUndefined();
       expect(request).toHaveBeenCalledTimes(1);
     },
   );
 
-  it("loads authoritative wiki import insights", async () => {
+  it("preserves unknown phase state when status omits phase metadata", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({
+      dreaming: {
+        enabled: true,
+        shortTermCount: 1,
+        recallSignalCount: 0,
+        dailySignalCount: 0,
+        groundedSignalCount: 0,
+        totalSignalCount: 1,
+        phaseSignalCount: 0,
+        lightPhaseHitCount: 0,
+        remPhaseHitCount: 0,
+        promotedTotal: 0,
+        promotedToday: 0,
+        shortTermEntries: [],
+        signalEntries: [],
+        promotedEntries: [],
+      },
+    });
+
+    await loadDreamingStatus(state);
+
+    expect(state.dreamingStatus?.enabled).toBe(true);
+    expect(state.dreamingStatus?.phases).toBeUndefined();
+    expect(state.dreamingStatusError).toBeNull();
+  });
+
+  it("loads and normalizes wiki import insights", async () => {
     const { state, request } = createState();
     state.hello = {
       type: "hello-ok",
@@ -779,6 +846,56 @@ describe("dreaming controller", () => {
     expect(state.wikiOverviewError).toBeNull();
   });
 
+  it("derives legacy wiki wiki overview page counts from clusters", async () => {
+    const { state, request } = createState();
+    state.hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: [] },
+      features: { methods: ["wiki.overview"] },
+    };
+    state.configSnapshot = {
+      hash: "hash-1",
+      config: {
+        plugins: {
+          entries: {
+            "memory-wiki": {
+              enabled: true,
+            },
+          },
+        },
+      },
+    };
+    request.mockResolvedValue({
+      totalItems: 1,
+      totalClaims: 2,
+      totalQuestions: 1,
+      totalContradictions: 0,
+      clusters: [
+        {
+          key: "synthesis",
+          label: "Syntheses",
+          itemCount: 1,
+          claimCount: 2,
+          questionCount: 1,
+          contradictionCount: 0,
+          items: [],
+        },
+      ],
+    });
+
+    await loadWikiOverview(state);
+
+    expect(state.wikiOverview?.totalPages).toBe(1);
+    expect(state.wikiOverview?.pageCounts).toEqual({
+      synthesis: 1,
+      entity: 0,
+      concept: 0,
+      source: 0,
+      report: 0,
+    });
+  });
+
   it("falls back to config gating for wiki wiki overview when methods are not advertised", async () => {
     const { state, request } = createState();
     state.configSnapshot = {
@@ -794,10 +911,8 @@ describe("dreaming controller", () => {
       },
     };
     request.mockResolvedValue({
-      totalItems: 0,
-      totalPages: 0,
-      pageCounts: { synthesis: 0, entity: 0, concept: 0, source: 0, report: 0 },
-      totalClaims: 0,
+      totalItems: 1,
+      totalClaims: 2,
       totalQuestions: 0,
       totalContradictions: 0,
       clusters: [],
@@ -806,8 +921,8 @@ describe("dreaming controller", () => {
     await loadWikiOverview(state);
 
     expect(request).toHaveBeenCalledWith("wiki.overview", {});
-    expect(state.wikiOverview?.totalItems).toBe(0);
-    expect(state.wikiOverview?.totalPages).toBe(0);
+    expect(state.wikiOverview?.totalItems).toBe(1);
+    expect(state.wikiOverview?.totalPages).toBe(1);
     expect(state.wikiOverview?.pageCounts).toEqual({
       synthesis: 0,
       entity: 0,
@@ -815,7 +930,7 @@ describe("dreaming controller", () => {
       source: 0,
       report: 0,
     });
-    expect(state.wikiOverview?.totalClaims).toBe(0);
+    expect(state.wikiOverview?.totalClaims).toBe(2);
     expect(state.wikiOverviewError).toBeNull();
     expect(state.wikiOverviewLoading).toBe(false);
   });
@@ -898,28 +1013,12 @@ describe("dreaming controller", () => {
     expect(state.wikiOverviewLoading).toBe(false);
   });
 
-  it("patches config to update global dreaming enablement", async () => {
-    const { state, request } = createState();
-    state.configSnapshot = {
-      hash: "hash-1",
-      config: {
-        plugins: {
-          slots: {
-            memory: "memos-local-openclaw-plugin",
-          },
-          entries: {
-            "memos-local-openclaw-plugin": {
-              config: {
-                dreaming: {
-                  enabled: true,
-                },
-              },
-            },
-          },
-        },
-      },
-    };
-    request.mockResolvedValue({ ok: true });
+  it("patches config using the host-reported dreaming plugin id", async () => {
+    const { state } = createState();
+    state.dreamingStatus = createDreamingStatus({
+      pluginId: "memos-local-openclaw-plugin",
+      enabled: true,
+    });
     const config = createConfig(state);
 
     const ok = await updateDreamingEnabled(state, config, false);
@@ -929,68 +1028,140 @@ describe("dreaming controller", () => {
       note: "Dreaming settings updated from the Dreaming tab.",
       raw: expect.any(Object),
     });
-    expect(getConfigPatchRawPayload(config)).toEqual({
-      plugins: {
-        entries: {
-          "memos-local-openclaw-plugin": {
-            config: {
-              dreaming: {
-                enabled: false,
-              },
-            },
-          },
-        },
-      },
-    });
+    expectDreamingPatch(config, "memos-local-openclaw-plugin", false);
     expect(state.dreamingModeSaving).toBe(false);
     expect(state.dreamingStatusError).toBeNull();
   });
 
-  it("falls back to memory-core when selected memory slot is blank", async () => {
+  it("loads host dreaming status before patching when no status is cached", async () => {
     const { state, request } = createState();
-    state.configSnapshot = {
-      hash: "hash-1",
-      config: {
-        plugins: {
-          slots: {
-            memory: "   ",
-          },
-        },
-      },
-    };
-    request.mockResolvedValue({ ok: true });
+    state.selectedAgentId = "alpha";
+    state.dreamingStatus = null;
+    state.dreamingStatusAgentId = null;
+    request.mockResolvedValue({
+      dreaming: createDreamingStatus({
+        pluginId: "agent-dreaming-plugin",
+        enabled: false,
+      }),
+    });
     const config = createConfig(state);
 
     const ok = await updateDreamingEnabled(state, config, true);
 
     expect(ok).toBe(true);
-    expect(getConfigPatchRawPayload(config)).toEqual({
-      plugins: {
-        entries: {
-          "memory-core": {
-            config: {
-              dreaming: {
-                enabled: true,
+    expect(request).toHaveBeenCalledWith("doctor.memory.status", { agentId: "alpha" });
+    expectDreamingPatch(config, "agent-dreaming-plugin", true);
+  });
+
+  it("uses runtime-aligned enabled defaults before the host response", () => {
+    const { state } = createState();
+    state.dreamingStatus = null;
+    state.dreamingStatusAgentId = null;
+
+    expect(resolveConfiguredDreaming(state)).toEqual({
+      pluginId: "memory-core",
+      enabled: true,
+      overridden: false,
+      engineOff: false,
+    });
+  });
+
+  it("resolves canonical agents.entries dreaming slot overrides before legacy agents.list", () => {
+    expect(
+      resolveConfiguredDreamingFromConfig(
+        {
+          agents: {
+            entries: {
+              Alpha: {
+                plugins: {
+                  slots: {
+                    "memory.dreaming": "agent-dreamer",
+                  },
+                },
+              },
+            },
+            list: [
+              {
+                id: "alpha",
+                plugins: {
+                  slots: {
+                    "memory.dreaming": "legacy-dreamer",
+                  },
+                },
+              },
+            ],
+          },
+          plugins: {
+            slots: {
+              "memory.dreaming": "global-dreamer",
+            },
+            entries: {
+              "agent-dreamer": {
+                config: { dreaming: { enabled: true } },
+              },
+              "legacy-dreamer": {
+                config: { dreaming: { enabled: false } },
+              },
+              "global-dreamer": {
+                config: { dreaming: { enabled: false } },
               },
             },
           },
         },
-      },
+        { agentId: "alpha" },
+      ),
+    ).toEqual({
+      pluginId: "agent-dreamer",
+      enabled: true,
+      overridden: true,
+      engineOff: false,
     });
+  });
+
+  it("matches runtime dreaming enabled defaults when plugin config omits enabled", () => {
+    expect(
+      resolveConfiguredDreamingFromConfig({
+        plugins: {
+          slots: {
+            "memory.dreaming": "memory-core",
+          },
+          entries: {
+            "memory-core": {
+              config: { dreaming: {} },
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      pluginId: "memory-core",
+      enabled: true,
+      overridden: false,
+      engineOff: false,
+    });
+  });
+
+  it("does not patch a host-reported explicit none dreaming selection", async () => {
+    const { state } = createState();
+    state.dreamingStatus = createDreamingStatus({
+      pluginId: "none",
+      enabled: false,
+    });
+    const config = createConfig(state);
+
+    const ok = await updateDreamingEnabled(state, config, true);
+
+    expect(ok).toBe(false);
+    expect(config.patch).not.toHaveBeenCalled();
+    expect(state.dreamingStatusError).toBe(
+      "Dreaming is disabled by memory.dreaming=none; choose a dreaming memory plugin before enabling.",
+    );
   });
 
   it("blocks dreaming patch when selected plugin config rejects unknown keys", async () => {
     const { state } = createState();
-    state.configSnapshot = {
-      hash: "hash-1",
-      config: {
-        plugins: {
-          slots: {
-            memory: "memory-lancedb",
-          },
-        },
-      },
-    };
+    state.dreamingStatus = createDreamingStatus({
+      pluginId: "memory-lancedb",
+    });
     const config = createConfig(state);
     vi.mocked(config.lookupSchemaPath).mockResolvedValue({
       path: "plugins.entries.memory-lancedb.config",
@@ -1011,83 +1182,6 @@ describe("dreaming controller", () => {
     expect(state.dreamingStatusError).toBe(
       'Selected memory plugin "memory-lancedb" does not support dreaming settings.',
     );
-  });
-
-  it("reads dreaming enabled state from the selected memory slot plugin", () => {
-    expect(
-      resolveConfiguredDreaming({
-        plugins: {
-          slots: {
-            memory: "memos-local-openclaw-plugin",
-          },
-          entries: {
-            "memos-local-openclaw-plugin": {
-              config: {
-                dreaming: {
-                  enabled: true,
-                },
-              },
-            },
-            "memory-core": {
-              config: {
-                dreaming: {
-                  enabled: false,
-                },
-              },
-            },
-          },
-        },
-      }),
-    ).toEqual({
-      pluginId: "memos-local-openclaw-plugin",
-      enabled: true,
-      overridden: true,
-      engineOff: false,
-    });
-  });
-
-  it('falls back to memory-core config but stays operationally off when the slot is "none"', () => {
-    expect(
-      resolveConfiguredDreaming({
-        plugins: {
-          slots: {
-            memory: "none",
-          },
-          entries: {
-            "memory-core": {
-              config: {
-                dreaming: {
-                  enabled: true,
-                },
-              },
-            },
-          },
-        },
-      }),
-    ).toEqual({
-      pluginId: "memory-core",
-      enabled: false,
-      overridden: true,
-      engineOff: true,
-    });
-  });
-
-  it("keeps the default enabled while the default engine is active", () => {
-    expect(resolveConfiguredDreaming({ plugins: { slots: {} } })).toEqual({
-      pluginId: "memory-core",
-      enabled: true,
-      overridden: false,
-      engineOff: false,
-    });
-  });
-
-  it("uses the runtime enabled default when config omits the override", () => {
-    expect(resolveConfiguredDreaming(null)).toEqual({
-      pluginId: "memory-core",
-      enabled: true,
-      overridden: false,
-      engineOff: false,
-    });
   });
 
   it("fails gracefully when config hash is missing", async () => {

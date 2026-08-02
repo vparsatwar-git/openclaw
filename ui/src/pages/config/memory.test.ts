@@ -214,7 +214,7 @@ describe("renderMemory", () => {
     expect(failed.textContent).toContain("gateway rejected the change");
   });
 
-  it("selects the Off option and says so for an explicit plugins.slots.memory none", () => {
+  it('selects the Off option and says so for an explicit plugins.slots["memory.recall"] none', () => {
     const container = renderInto(createProps({ engineSelection: { kind: "off" } }));
 
     const active = container.querySelector("wa-radio.settings-segmented__btn--active");
@@ -502,10 +502,19 @@ describe("resolveMemoryBackend", () => {
     expect(
       resolveMemoryBackend({
         memory: { backend: "qmd" },
-        plugins: { slots: { memory: "memory-lancedb" } },
+        plugins: { slots: { "memory.recall": "memory-lancedb" } },
       }),
     ).toBeNull();
-    expect(resolveMemoryBackend({ plugins: { slots: { memory: "none" } } })).toBeNull();
+    expect(resolveMemoryBackend({ plugins: { slots: { "memory.recall": "none" } } })).toBeNull();
+  });
+
+  it("ignores legacy plugins.slots.memory when resolving the canonical recall owner", () => {
+    expect(
+      resolveMemoryBackend({
+        memory: { backend: "qmd" },
+        plugins: { slots: { memory: "memory-lancedb" } },
+      }),
+    ).toBe("qmd");
   });
 
   it("preserves whether the effective backend is inherited or pinned", () => {

@@ -21,16 +21,23 @@ import {
 } from "./loader-runtime-candidate.js";
 import {
   activatePluginRegistry,
+  clearActivatedPluginRuntimeState,
   createPluginLoaderLogger,
   maybeThrowOnPluginLoadError,
   resolveAuthorizedDreamingSidecar,
 } from "./loader-shared.js";
 import type { PluginLoadOptions } from "./loader-types.js";
+import {
+  createPluginRegistrationTransaction,
+  restorePluginProcessGlobalState,
+  snapshotPluginProcessGlobalState,
+} from "./plugin-registration-transaction.js";
 import { createPluginIdScopeSet, normalizePluginIdScope } from "./plugin-scope.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { createPluginRegistry, type PluginRegistry } from "./registry.js";
 import { getActivePluginRegistry } from "./runtime.js";
 import type { PluginRuntime } from "./runtime/types.js";
+import { resolveMemoryRoleLoadScope } from "./slot-resolution.js";
 
 type PluginModuleLoaderOverrides = Pick<
   Parameters<typeof createPluginModuleLoader>[0],
@@ -62,6 +69,7 @@ function loadOpenClawPluginsInternal(
   if (requestedOnlyPluginIdSet && requestedOnlyPluginIdSet.size === 0) {
     const emptyRegistry = createEmptyPluginRegistry();
     if (options.activate !== false) {
+      clearActivatedPluginRuntimeState();
       const runtimeSubagentMode = resolveRuntimeSubagentMode(options.runtimeOptions);
       activatePluginRegistry(
         emptyRegistry,
@@ -87,20 +95,37 @@ function loadOpenClawPluginsInternal(
     });
     if (cached) {
       if (context.shouldActivate) {
+        restorePluginProcessGlobalState(cached.state.processGlobalState);
         activatePluginRegistry(
-          cached.state,
+          cached.state.registry,
           cached.cacheKey,
           cached.runtimeSubagentMode,
           options.workspaceDir,
         );
       }
-      return cached.state;
+      return cached.state.registry;
     }
   }
 
   pluginLoaderCacheState.beginLoad(context.cacheKey);
   let registryBuilder: ReturnType<typeof createPluginRegistry> | undefined;
+  const activatingLoadTransaction = context.shouldActivate
+    ? createPluginRegistrationTransaction({
+        rollbackGlobalSideEffects: () => {
+          const loadedPluginIds = (registryBuilder?.registry.plugins ?? [])
+            .filter((plugin) => plugin.status === "loaded")
+            .map((plugin) => plugin.id);
+          for (const pluginId of loadedPluginIds.toReversed()) {
+            registryBuilder?.rollbackPluginGlobalSideEffects(pluginId);
+          }
+        },
+      })
+    : null;
   try {
+    // Snapshot loads must not wipe global state registered by the active plugin set.
+    if (context.shouldActivate) {
+      clearActivatedPluginRuntimeState();
+    }
     // Module and runtime loading stay lazy for discovery-only or disabled-plugin paths.
     const loadPluginModule = createPluginModuleLoader({
       devSourceRoot: context.devSourceRoot,
@@ -123,7 +148,9 @@ function loadOpenClawPluginsInternal(
       ...(options.coreGatewayMethodNames !== undefined && {
         coreGatewayMethodNames: options.coreGatewayMethodNames,
       }),
-      ...(options.hostServices !== undefined && { hostServices: options.hostServices }),
+      ...(options.hostServices !== undefined && {
+        hostServices: options.hostServices,
+      }),
       activateGlobalSideEffects: context.shouldActivate,
     });
     const { registry } = registryBuilder;
@@ -171,7 +198,10 @@ function loadOpenClawPluginsInternal(
         });
       }
     }
-    const memorySlot = context.normalized.slots.memory;
+    const { selectedMemoryRolePluginIds, memorySlots, memorySlot } = resolveMemoryRoleLoadScope({
+      cfg: context.cfg,
+      selectionCfg: context.activationSource.rootConfig ?? context.cfg,
+    });
     const state: PluginLoadLoopState = {
       seenIds: new Map(),
       selectedMemoryPluginId: null,
@@ -198,6 +228,9 @@ function loadOpenClawPluginsInternal(
         options,
         onlyPluginIdSet,
         dreamingSidecar,
+        selectedMemoryRolePluginIds,
+        memorySlots,
+        memorySlot,
         validateOnly,
         registryBuilder,
         loadPluginModule,
@@ -212,7 +245,12 @@ function loadOpenClawPluginsInternal(
       );
     }
     // Scoped snapshots may omit the configured memory plugin intentionally.
-    if (!onlyPluginIdSet && typeof memorySlot === "string" && !state.memorySlotMatched) {
+    if (
+      !onlyPluginIdSet &&
+      typeof memorySlot === "string" &&
+      selectedMemoryRolePluginIds.has(memorySlot) &&
+      !state.memorySlotMatched
+    ) {
       registry.diagnostics.push({
         level: "warn",
         message: `memory slot plugin not found or not marked as memory: ${memorySlot}`,
@@ -238,8 +276,9 @@ function loadOpenClawPluginsInternal(
       }
     }
     if (context.shouldActivate) {
-      // Install the complete bundle before hook-runner initialization because hook composition
-      // reads the active/pinned registry set and must never observe contributions from two loads.
+      // Activation installs the new registry before initializing its hook runner. Commit the
+      // rollback first so an activation throw cannot restore old globals under the new registry.
+      activatingLoadTransaction?.commit({ activate: true });
       activatePluginRegistry(
         registry,
         context.cacheKey,
@@ -250,10 +289,18 @@ function loadOpenClawPluginsInternal(
     // Publish only complete registries: failed activation restores the prior runtime selection,
     // then the catch below can discard this builder without poisoning a reusable cache value.
     if (cacheEnabled) {
-      setCachedPluginRegistry(context.cacheKey, registry, context.onlyPluginIds);
+      setCachedPluginRegistry(
+        context.cacheKey,
+        {
+          registry,
+          processGlobalState: snapshotPluginProcessGlobalState(),
+        },
+        context.onlyPluginIds,
+      );
     }
     return registry;
   } catch (error) {
+    activatingLoadTransaction?.rollback();
     // Registration failures discard only an inactive builder. Activation is failure-atomic, and
     // any later cache failure must not strip the registry already serving runtime consumers.
     if (context.shouldActivate && registryBuilder?.registry !== getActivePluginRegistry()) {

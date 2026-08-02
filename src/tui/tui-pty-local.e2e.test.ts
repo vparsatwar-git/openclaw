@@ -467,7 +467,7 @@ function buildLocalModeConfig(params: {
     plugins: {
       enabled: false,
       slots: {
-        memory: "none",
+        "memory.recall": "none",
       },
     },
     agents: {
@@ -846,6 +846,22 @@ async function startGatewayModeTui(
 // Gateway cases share one real server but keep isolated PTYs, models, and sessions.
 // Keep them serial so constrained release runners avoid host contention.
 describe("TUI PTY real backends", () => {
+  it("builds real backend fixtures with canonical memory recall slot selectors", () => {
+    const localConfig = buildLocalModeConfig({
+      workspaceDir: path.join(tmpdir(), "openclaw-tui-pty-local-fixture"),
+      providerBaseUrl: "http://127.0.0.1:1",
+    });
+    const gatewayConfig = buildGatewayModeConfig({
+      tempDir: path.join(tmpdir(), "openclaw-tui-pty-gateway-fixture"),
+      providerBaseUrl: "http://127.0.0.1:1",
+    });
+
+    expect(localConfig.plugins.slots).toEqual({ "memory.recall": "none" });
+    expect(gatewayConfig.plugins.slots).toEqual({ "memory.recall": "none" });
+    expect(localConfig.plugins.slots).not.toHaveProperty("memory");
+    expect(gatewayConfig.plugins.slots).not.toHaveProperty("memory");
+  });
+
   it("owns late fixture startup without swallowing cleanup failures", async () => {
     await expect(
       cleanupSharedGatewayFixture(Promise.reject(new Error("setup failed"))),

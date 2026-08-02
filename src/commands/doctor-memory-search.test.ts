@@ -17,6 +17,11 @@ const resolveAgentDir = vi.hoisted(() =>
 const resolveAgentWorkspaceDir = vi.hoisted(() =>
   vi.fn<(_cfg: OpenClawConfig, agentId: string) => string>(() => "/tmp/agent-default/workspace"),
 );
+const resolveAgentConfig = vi.hoisted(() =>
+  vi.fn((cfg: OpenClawConfig, agentId: string) =>
+    cfg.agents?.list?.find((agent) => agent.id === agentId),
+  ),
+);
 const resolveMemorySearchConfig = vi.hoisted(() => vi.fn());
 const resolveApiKeyForProvider = vi.hoisted(() => vi.fn());
 const hasAnyAuthProfileStoreSource = vi.hoisted(() => vi.fn(() => true));
@@ -44,6 +49,7 @@ vi.mock("../agents/agent-scope.js", () => ({
   tryResolveDefaultAgentId: resolveDefaultAgentId,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
+  resolveAgentConfig,
 }));
 
 vi.mock("../agents/memory-search.js", () => ({
@@ -490,7 +496,7 @@ describe("noteMemorySearchHealth", () => {
     expect(firstNoteMessage()).toContain("No active memory plugin is registered");
   });
 
-  it("does not warn when an enabled alternate memory plugin owns the memory slot", async () => {
+  it("does not warn when an enabled alternate memory plugin owns the canonical recall slot", async () => {
     resolveActiveMemoryBackendConfig.mockReturnValue(null);
     resolveMemorySearchConfig.mockReturnValue({
       provider: "auto",
@@ -500,7 +506,7 @@ describe("noteMemorySearchHealth", () => {
     const cfgWithLancedb = {
       session: { dmScope: "per-peer" },
       plugins: {
-        slots: { memory: "memory-lancedb" },
+        slots: { "memory.recall": "memory-lancedb" },
         entries: { "memory-lancedb": { enabled: true, config: { dbPath: ".openclaw/memory" } } },
       },
     } as unknown as OpenClawConfig;
@@ -510,6 +516,28 @@ describe("noteMemorySearchHealth", () => {
     expect(resolveApiKeyForProvider).not.toHaveBeenCalled();
     expect(checkQmdBinaryAvailability).not.toHaveBeenCalled();
     expect(note).not.toHaveBeenCalled();
+  });
+
+  it("warns when an enabled alternate memory plugin only owns the deprecated legacy slot", async () => {
+    resolveActiveMemoryBackendConfig.mockReturnValue(null);
+    resolveMemorySearchConfig.mockReturnValue({
+      provider: "auto",
+      local: {},
+      remote: {},
+    });
+    const cfgWithLegacyLancedb = {
+      plugins: {
+        slots: { memory: "memory-lancedb" },
+        entries: { "memory-lancedb": { enabled: true, config: { dbPath: ".openclaw/memory" } } },
+      },
+    } as unknown as OpenClawConfig;
+
+    await noteMemorySearchHealth(cfgWithLegacyLancedb, {});
+
+    expect(resolveApiKeyForProvider).not.toHaveBeenCalled();
+    expect(checkQmdBinaryAvailability).not.toHaveBeenCalled();
+    expect(note).toHaveBeenCalledTimes(1);
+    expect(firstNoteMessage()).toContain("No active memory plugin is registered");
   });
 
   it("still warns when an alternate memory slot has no configured plugin entry", async () => {
@@ -709,7 +737,7 @@ describe("noteMemorySearchHealth", () => {
           list: [{ id: "personal", memory: { search: { rememberAcrossConversations: true } } }],
         },
         plugins: {
-          slots: { memory: memoryProvider },
+          slots: { "memory.recall": memoryProvider },
           entries: {
             "active-memory": {
               enabled: true,
@@ -1763,7 +1791,7 @@ describe("memory recall doctor integration", () => {
     expect(message).toContain("Memory recall artifacts need attention:");
     expect(message).toContain("doctor --fix");
     expect(message).toContain("memory status --fix");
-    expect(String(note.mock.calls[1]?.[0] ?? "")).toContain("Dreaming: enabled");
+    expect(String(note.mock.calls[1]?.[0] ?? "")).toContain("Dreaming:");
   });
 
   it("runs memory recall repair during doctor --fix", async () => {

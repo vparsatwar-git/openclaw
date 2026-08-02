@@ -111,6 +111,11 @@ import {
   writePackageDistInventoryForCandidate,
 } from "../../scripts/lib/cross-os-release-checks/index.ts";
 import { LOCAL_BUILD_METADATA_DIST_PATHS } from "../../scripts/lib/local-build-metadata-paths.mjs";
+import {
+  parseConfigSetPath,
+  parseConfigSetValue,
+  setAtPath,
+} from "../../src/cli/config-cli-path.ts";
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -725,10 +730,20 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(buildCrossOsReleaseSmokeMemorySlotConfigArgs()).toEqual([
       "config",
       "set",
-      "plugins.slots.memory",
+      "plugins.slots.memory\\.recall",
       JSON.stringify("none"),
       "--strict-json",
     ]);
+  });
+
+  it("writes the release smoke memory slot as a literal dotted slot key", () => {
+    const args = buildCrossOsReleaseSmokeMemorySlotConfigArgs();
+    const config: Record<string, unknown> = {};
+
+    setAtPath(config, parseConfigSetPath(args[2] ?? ""), parseConfigSetValue(args[3] ?? "", true));
+
+    expect(config).toEqual({ plugins: { slots: { "memory.recall": "none" } } });
+    expect(config).not.toEqual({ plugins: { slots: { memory: { recall: "none" } } } });
   });
 
   it("can stage packaged-upgrade baselines without npm lifecycle scripts", () => {

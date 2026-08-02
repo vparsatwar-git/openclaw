@@ -269,11 +269,162 @@ describe("memory-core plugin runtime registration", () => {
     expect(sync).not.toHaveBeenCalled();
   });
 
-  it("does not warm memory-core when another plugin owns the memory slot", async () => {
+  it("does not warm memory-core when another plugin owns the memory.recall slot", async () => {
     const gatewayStartHandlers: Array<(event: unknown, ctx: { config: OpenClawConfig }) => void> =
       [];
     const config = {
-      plugins: { slots: { memory: "memory-lancedb" } },
+      plugins: { slots: { "memory.recall": "memory-lancedb" } },
+    } as OpenClawConfig;
+    plugin.register(
+      createTestPluginApi({
+        config,
+        runtime: hostRuntime,
+        on(hookName, handler) {
+          if (hookName === "gateway_start") {
+            gatewayStartHandlers.push(
+              handler as unknown as (event: unknown, ctx: { config: OpenClawConfig }) => void,
+            );
+          }
+        },
+      }),
+    );
+    const warmup = gatewayStartHandlers.at(-1);
+    if (!warmup) {
+      throw new Error("expected memory warmup gateway_start hook");
+    }
+
+    warmup({}, { config });
+
+    expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
+  });
+
+  it("warms only agents whose effective memory.recall slot selects memory-core", async () => {
+    const gatewayStartHandlers: Array<(event: unknown, ctx: { config: OpenClawConfig }) => void> =
+      [];
+    const syncMain = vi.fn(async () => {});
+    getMemorySearchManagerMock.mockResolvedValueOnce({ manager: { sync: syncMain } } as never);
+    const config = {
+      agents: {
+        list: [
+          { id: "main" },
+          {
+            id: "foreign",
+            plugins: { slots: { "memory.recall": "memory-lancedb" } },
+          },
+          { id: "disabled", plugins: { slots: { "memory.recall": "none" } } },
+        ],
+      },
+    } as OpenClawConfig;
+    plugin.register(
+      createTestPluginApi({
+        config,
+        runtime: hostRuntime,
+        on(hookName, handler) {
+          if (hookName === "gateway_start") {
+            gatewayStartHandlers.push(
+              handler as unknown as (event: unknown, ctx: { config: OpenClawConfig }) => void,
+            );
+          }
+        },
+      }),
+    );
+    const warmup = gatewayStartHandlers.at(-1);
+    if (!warmup) {
+      throw new Error("expected memory warmup gateway_start hook");
+    }
+
+    warmup({}, { config });
+
+    await vi.waitFor(() => expect(getMemorySearchManagerMock).toHaveBeenCalledTimes(1));
+    expect(getMemorySearchManagerMock).toHaveBeenCalledWith({ cfg: config, agentId: "main" });
+    expect(syncMain).toHaveBeenCalledWith({ reason: "startup-warmup" });
+  });
+
+  it("warms agents.entries rosters and honors entry overrides", async () => {
+    const gatewayStartHandlers: Array<(event: unknown, ctx: { config: OpenClawConfig }) => void> =
+      [];
+    const syncResearch = vi.fn(async () => {});
+    getMemorySearchManagerMock.mockResolvedValueOnce({ manager: { sync: syncResearch } } as never);
+    const config = {
+      plugins: { slots: { "memory.recall": "none" } },
+      agents: {
+        entries: {
+          main: {},
+          research: { plugins: { slots: { "memory.recall": "memory-core" } } },
+          foreign: { plugins: { slots: { "memory.recall": "memory-lancedb" } } },
+        },
+      },
+    } as OpenClawConfig;
+    plugin.register(
+      createTestPluginApi({
+        config,
+        runtime: hostRuntime,
+        on(hookName, handler) {
+          if (hookName === "gateway_start") {
+            gatewayStartHandlers.push(
+              handler as unknown as (event: unknown, ctx: { config: OpenClawConfig }) => void,
+            );
+          }
+        },
+      }),
+    );
+    const warmup = gatewayStartHandlers.at(-1);
+    if (!warmup) {
+      throw new Error("expected memory warmup gateway_start hook");
+    }
+
+    warmup({}, { config });
+
+    await vi.waitFor(() => expect(getMemorySearchManagerMock).toHaveBeenCalledTimes(1));
+    expect(getMemorySearchManagerMock).toHaveBeenCalledWith({ cfg: config, agentId: "research" });
+    expect(syncResearch).toHaveBeenCalledWith({ reason: "startup-warmup" });
+  });
+
+  it("uses agents.entries instead of mixed legacy agents.list aliases during warmup", async () => {
+    const gatewayStartHandlers: Array<(event: unknown, ctx: { config: OpenClawConfig }) => void> =
+      [];
+    const syncEntry = vi.fn(async () => {});
+    getMemorySearchManagerMock.mockResolvedValueOnce({ manager: { sync: syncEntry } } as never);
+    const config = {
+      agents: {
+        entries: {
+          canonical: {},
+        },
+        list: [{ id: "legacy-alias" }, { id: "canonical" }],
+      },
+    } as OpenClawConfig;
+    plugin.register(
+      createTestPluginApi({
+        config,
+        runtime: hostRuntime,
+        on(hookName, handler) {
+          if (hookName === "gateway_start") {
+            gatewayStartHandlers.push(
+              handler as unknown as (event: unknown, ctx: { config: OpenClawConfig }) => void,
+            );
+          }
+        },
+      }),
+    );
+    const warmup = gatewayStartHandlers.at(-1);
+    if (!warmup) {
+      throw new Error("expected memory warmup gateway_start hook");
+    }
+
+    warmup({}, { config });
+
+    await vi.waitFor(() => expect(getMemorySearchManagerMock).toHaveBeenCalledTimes(1));
+    expect(getMemorySearchManagerMock).toHaveBeenCalledWith({ cfg: config, agentId: "canonical" });
+    expect(syncEntry).toHaveBeenCalledWith({ reason: "startup-warmup" });
+  });
+
+  it("does not warm memory-core when plugin policy disables the selected recall owner", () => {
+    const gatewayStartHandlers: Array<(event: unknown, ctx: { config: OpenClawConfig }) => void> =
+      [];
+    const config = {
+      plugins: {
+        deny: ["memory-core"],
+      },
     } as OpenClawConfig;
     plugin.register(
       createTestPluginApi({

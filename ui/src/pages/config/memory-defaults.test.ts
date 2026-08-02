@@ -14,8 +14,9 @@ describe("memory curated defaults", () => {
     resetMemoryEngine(config);
     resetMemoryBackend(config);
 
-    expect(removeFormValue).toHaveBeenNthCalledWith(1, ["plugins", "slots", "memory"]);
-    expect(removeFormValue).toHaveBeenNthCalledWith(2, ["memory", "backend"]);
+    expect(removeFormValue).toHaveBeenNthCalledWith(1, ["plugins", "slots", "memory.recall"]);
+    expect(removeFormValue).toHaveBeenNthCalledWith(2, ["plugins", "slots", "memory"]);
+    expect(removeFormValue).toHaveBeenNthCalledWith(3, ["memory", "backend"]);
   });
 
   it("does not reset controls while their effective mutation gate is closed", () => {

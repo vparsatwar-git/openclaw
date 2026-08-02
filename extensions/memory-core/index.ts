@@ -1,3 +1,4 @@
+import { listAgentIds } from "openclaw/plugin-sdk/agent-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 // Memory Core plugin entrypoint registers its OpenClaw integration.
 import {
@@ -8,7 +9,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { normalizePluginsConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { resolveMemoryRoleSlot } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   definePluginEntry,
   type AnyAgentTool,
@@ -266,12 +267,15 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
   };
 }
 
-function configuredMemoryAgentIds(config: OpenClawConfig): string[] {
-  const configured = (config.agents?.list ?? []).map((entry) => entry.id).filter(Boolean);
-  if (configured.length > 0) {
-    return [...new Set(configured)];
-  }
-  return [resolveSessionAgentIds({ config }).sessionAgentId];
+function isMemoryCoreRecallSelected(config: OpenClawConfig, agentId: string): boolean {
+  return (
+    resolveMemoryRoleSlot({
+      cfg: config,
+      role: "recall",
+      agentId,
+      applySelectionPolicy: true,
+    }) === "memory-core"
+  );
 }
 
 function registerMemoryManagerWarmup(
@@ -280,10 +284,10 @@ function registerMemoryManagerWarmup(
 ): void {
   api.on("gateway_start", (_event, ctx) => {
     const config = (api.runtime.config?.current?.() ?? ctx.config ?? api.config) as OpenClawConfig;
-    if (normalizePluginsConfig(config.plugins).slots.memory !== "memory-core") {
-      return;
-    }
-    for (const agentId of configuredMemoryAgentIds(config)) {
+    for (const agentId of listAgentIds(config)) {
+      if (!isMemoryCoreRecallSelected(config, agentId)) {
+        continue;
+      }
       const backend = memoryRuntime.resolveMemoryBackendConfig({ cfg: config, agentId });
       void memoryRuntime
         .getMemorySearchManager({ cfg: config, agentId })

@@ -11,16 +11,22 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   DEFAULT_MEMORY_DREAMING_PLUGIN_ID,
   resolveMemoryDreamingConfig,
-  resolveMemoryDreamingPluginConfig,
 } from "../memory-host-sdk/dreaming.js";
+import { clearCompactionProviders } from "./compaction-provider.js";
+import {
+  isMemoryRoleSelectedSlotActivationAllowed,
+  isPluginPolicyHardBlocked,
+} from "./config-activation-shared.js";
 import {
   resolveEffectiveEnableState,
+  resolveEffectivePluginActivationState,
   type NormalizedPluginsConfig,
   type PluginActivationConfigSource,
   type PluginActivationState,
 } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginCandidate } from "./discovery.js";
+import { clearEmbeddingProviders } from "./embedding-providers.js";
 import {
   getGlobalPluginRegistry,
   initializeGlobalHookRunner,
@@ -31,6 +37,8 @@ import { createPluginRecord } from "./loader-records.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
+import { clearMemoryEmbeddingProviders } from "./memory-embedding-providers.js";
+import { clearPluginRuntimeArtifactResolutionMemo } from "./plugin-runtime-artifact-resolution.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -42,6 +50,68 @@ import { validateJsonSchemaValue } from "./schema-validator.js";
 import { hasKind } from "./slots.js";
 import { encodeStartupTraceSegment } from "./startup-trace-segment.js";
 import type { PluginLogger } from "./types.js";
+
+export function applyMemoryRoleSlotActivation(params: {
+  pluginId: string;
+  normalized: NormalizedPluginsConfig;
+  dreamingSidecar: AuthorizedDreamingSidecar | null;
+  selectedMemoryRolePluginIds: ReadonlySet<string>;
+  activationState: ReturnType<typeof resolveEffectivePluginActivationState>;
+  enableState: ReturnType<typeof resolveEffectiveEnableState>;
+}): {
+  activationState: ReturnType<typeof resolveEffectivePluginActivationState>;
+  enableState: ReturnType<typeof resolveEffectiveEnableState>;
+} {
+  // Keep this narrow adapter separate from the generic activation path: runtime/CLI loaders
+  // pass a root-normalized config into resolveEffectivePluginActivationState, while
+  // selectedMemoryRolePluginIds already folds in agent-scoped memory-role slots from the
+  // canonical slot resolver. This preserves identical runtime and CLI metadata without
+  // teaching the generic activation decision about every scoped agent roster entry.
+  if (
+    isAuthorizedDreamingSidecarPlugin({
+      sidecar: params.dreamingSidecar,
+      pluginId: params.pluginId,
+    })
+  ) {
+    const sidecarState = {
+      enabled: true,
+      activated: true,
+      explicitlyEnabled: false,
+      source: "auto" as const,
+      reason: `dreaming sidecar for selected memory slot "${
+        params.dreamingSidecar?.selectedMemoryPluginId ?? ""
+      }"`,
+    };
+    return {
+      activationState: sidecarState,
+      enableState: sidecarState,
+    };
+  }
+  if (
+    params.enableState.enabled ||
+    !params.selectedMemoryRolePluginIds.has(params.pluginId) ||
+    !isMemoryRoleSelectedSlotActivationAllowed({
+      pluginId: params.pluginId,
+      config: params.normalized,
+    })
+  ) {
+    return {
+      activationState: params.activationState,
+      enableState: params.enableState,
+    };
+  }
+  const selectedState = {
+    enabled: true,
+    activated: true,
+    explicitlyEnabled: true,
+    source: "explicit" as const,
+    reason: "selected memory slot",
+  };
+  return {
+    activationState: selectedState,
+    enableState: selectedState,
+  };
+}
 
 export function createPluginLoaderLogger(): PluginLogger {
   return createSubsystemLogger("plugins");
@@ -75,8 +145,11 @@ function resolveDreamingSidecarEngineId(params: {
   ) {
     return null;
   }
+  const selectedPluginConfig = params.cfg.plugins?.entries?.[normalizedMemorySlot]?.config as
+    | Record<string, unknown>
+    | undefined;
   const dreamingConfig = resolveMemoryDreamingConfig({
-    pluginConfig: resolveMemoryDreamingPluginConfig(params.cfg),
+    pluginConfig: selectedPluginConfig,
     cfg: params.cfg,
   });
   return dreamingConfig.enabled ? DEFAULT_MEMORY_DREAMING_PLUGIN_ID : null;
@@ -100,12 +173,7 @@ export function resolveAuthorizedDreamingSidecar(params: {
   if (!selectedMemoryPluginId || selectedMemoryPluginId === engineId) {
     return null;
   }
-  if (
-    params.normalized.deny.includes(engineId) ||
-    params.activationSource.plugins.deny.includes(engineId) ||
-    params.normalized.entries[engineId]?.enabled === false ||
-    params.activationSource.plugins.entries[engineId]?.enabled === false
-  ) {
+  if (isPluginPolicyHardBlocked(engineId, params.normalized, params.activationSource.plugins)) {
     return null;
   }
   const selectedMemoryPlugin = params.manifestRegistry.plugins.find(
@@ -166,6 +234,13 @@ export function createPluginCandidatesFromManifestRegistry(
     ...(record.bundleFormat !== undefined ? { bundleFormat: record.bundleFormat } : {}),
     ...(record.packageManifest !== undefined ? { packageManifest: record.packageManifest } : {}),
   }));
+}
+
+export function clearActivatedPluginRuntimeState(): void {
+  clearPluginRuntimeArtifactResolutionMemo();
+  clearCompactionProviders();
+  clearEmbeddingProviders();
+  clearMemoryEmbeddingProviders();
 }
 
 class PluginLoadFailureError extends Error {
