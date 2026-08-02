@@ -32,6 +32,32 @@ describe("redactSensitiveUrl", () => {
     );
   });
 
+  it("redacts AWS presigned URL credential and signature params", () => {
+    expect(
+      redactSensitiveUrl(
+        "https://bucket.s3.amazonaws.com/key.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20260802%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260802T000000Z&X-Amz-Signature=deadbeefcafe&safe=value",
+      ),
+    ).toBe(
+      "https://bucket.s3.amazonaws.com/key.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=***&X-Amz-Date=20260802T000000Z&X-Amz-Signature=***&safe=value",
+    );
+  });
+
+  it("redacts Google Cloud signed URL credential and signature params", () => {
+    expect(
+      redactSensitiveUrl(
+        "https://storage.googleapis.com/bucket/key.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=svc%40project.iam.gserviceaccount.com%2F20260802%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260802T000000Z&X-Goog-Signature=deadbeefcafe&safe=value",
+      ),
+    ).toBe(
+      "https://storage.googleapis.com/bucket/key.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=***&X-Goog-Date=20260802T000000Z&X-Goog-Signature=***&safe=value",
+    );
+  });
+
+  it("keeps redacting existing signed aliases next to cloud credential params", () => {
+    expect(redactSensitiveUrl("https://example.com/mcp?sig=one&x_api_key=two&safe=value")).toBe(
+      "https://example.com/mcp?sig=***&x_api_key=***&safe=value",
+    );
+  });
+
   it("redacts encoded and invisible-spliced sensitive query param names", () => {
     expect(
       redactSensitiveUrl("https://example.com/mcp?client%5Fse%E2%80%8Bcret=secret&safe=value"),
@@ -219,6 +245,16 @@ describe("redactSensitiveUrlLikeString", () => {
     );
   });
 
+  it("redacts cloud signed credential params in invalid URL-like strings", () => {
+    expect(
+      redactSensitiveUrlLikeString(
+        "//example.com/mcp?x-amz-credential=one&x-amz-signature=two&x-goog-credential=three&x-goog-signature=four&safe=value",
+      ),
+    ).toBe(
+      "//example.com/mcp?x-amz-credential=***&x-amz-signature=***&x-goog-credential=***&x-goog-signature=***&safe=value",
+    );
+  });
+
   it("redacts encoded and invisible-spliced query names in invalid URL-like strings", () => {
     expect(
       redactSensitiveUrlLikeString("//example.com/mcp?client%5Fse%E2%80%8Bcret=secret&safe=value"),
@@ -287,10 +323,15 @@ describe("isSensitiveUrlQueryParamName", () => {
     expect(isSensitiveUrlQueryParamName("X-Api-Key")).toBe(true);
     expect(isSensitiveUrlQueryParamName("x-access-token")).toBe(true);
     expect(isSensitiveUrlQueryParamName("x-auth-token")).toBe(true);
+    expect(isSensitiveUrlQueryParamName("X-Amz-Credential")).toBe(true);
+    expect(isSensitiveUrlQueryParamName("x-goog-credential")).toBe(true);
+    expect(isSensitiveUrlQueryParamName("X-Goog-Signature")).toBe(true);
     expect(isSensitiveUrlQueryParamName("signal")).toBe(false);
     expect(isSensitiveUrlQueryParamName("sigmoid")).toBe(false);
     expect(isSensitiveUrlQueryParamName("x-api-version")).toBe(false);
     expect(isSensitiveUrlQueryParamName("x-request-id")).toBe(false);
+    expect(isSensitiveUrlQueryParamName("x-amz-algorithm")).toBe(false);
+    expect(isSensitiveUrlQueryParamName("x-goog-date")).toBe(false);
     expect(isSensitiveUrlQueryParamName("safe")).toBe(false);
   });
 });
