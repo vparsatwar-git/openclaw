@@ -356,6 +356,7 @@ export const SkillsInstallParamsSchema = Type.Union([
     agentId: Type.Optional(NonEmptyString),
     source: Type.Literal("clawhub"),
     slug: NonEmptyString,
+    ownerHandle: Type.Optional(NonEmptyString),
     version: Type.Optional(NonEmptyString),
     force: Type.Optional(Type.Boolean()),
     acknowledgeClawHubRisk: Type.Optional(Type.Boolean()),
@@ -412,6 +413,7 @@ export const SkillsSearchResultSchema = closedObject({
 /** Reads registry detail for one skill slug. */
 export const SkillsDetailParamsSchema = closedObject({
   slug: NonEmptyString,
+  ownerHandle: Type.Optional(NonEmptyString),
 });
 
 /** Reads current security verdicts for configured skills. */
@@ -537,7 +539,10 @@ const SkillProposalSourceSchema = Type.Union([
   Type.Literal("cli"),
   Type.Literal("gateway"),
 ]);
-const SkillProposalContentString = Type.String({ minLength: 1, maxLength: 1_048_576 });
+const SkillProposalContentString = Type.String({
+  minLength: 1,
+  maxLength: 1_048_576,
+});
 /** Support file payload accepted from proposal create/revise requests. */
 const SkillProposalSupportFileInputSchema = closedObject({
   path: NonEmptyString,
@@ -917,7 +922,9 @@ export const SkillsCuratorStatusResultSchema = closedObject({
 });
 
 /** Pins, unpins, or explicitly restores one curated skill. */
-export const SkillsCuratorActionParamsSchema = closedObject({ skill: NonEmptyString });
+export const SkillsCuratorActionParamsSchema = closedObject({
+  skill: NonEmptyString,
+});
 
 export const SkillsCuratorActionResultSchema = SkillCuratorEntrySchema;
 

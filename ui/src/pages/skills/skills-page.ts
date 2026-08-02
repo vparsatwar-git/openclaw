@@ -86,6 +86,7 @@ class SkillsPage extends OpenClawLightDomElement {
     text: string;
     acknowledgeSlug?: string;
     acknowledgeVersion?: string;
+    acknowledgeOwnerHandle?: string | null;
     acknowledgeLabel?: string;
   } | null = null;
   @state() clawhubVerdicts: Record<string, ClawHubSkillSecurityVerdict> = {};
@@ -468,10 +469,11 @@ class SkillsPage extends OpenClawLightDomElement {
             onDetailClose: () => (this.skillsDetailKey = null),
             onDetailTabChange: (tab) => this.changeDetailTab(tab),
             onClawHubQueryChange: (query) => this.changeClawHubQuery(query),
-            onClawHubDetailOpen: (slug) => void loadClawHubDetail(this, slug),
+            onClawHubDetailOpen: (slug, ownerHandle) =>
+              void loadClawHubDetail(this, slug, ownerHandle),
             onClawHubDetailClose: () => closeClawHubDetail(this),
-            onClawHubInstall: (slug, acknowledgeClawHubRisk, version) =>
-              void installFromClawHub(this, slug, acknowledgeClawHubRisk, version),
+            onClawHubInstall: (slug, acknowledgeClawHubRisk, version, ownerHandle) =>
+              void installFromClawHub(this, slug, acknowledgeClawHubRisk, version, ownerHandle),
           })}
         </wa-tab-panel>
       `)}

@@ -31,7 +31,10 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
-function createState(): { state: SkillsState; request: ReturnType<typeof vi.fn<TestRequest>> } {
+function createState(): {
+  state: SkillsState;
+  request: ReturnType<typeof vi.fn<TestRequest>>;
+} {
   const request = vi.fn<TestRequest>();
   const state: SkillsState = {
     client: {
@@ -235,7 +238,9 @@ describe("loadSkills", () => {
 
     await loadSkills(state);
 
-    expect(request).toHaveBeenNthCalledWith(1, "skills.status", { agentId: "research" });
+    expect(request).toHaveBeenNthCalledWith(1, "skills.status", {
+      agentId: "research",
+    });
     expect(request).toHaveBeenNthCalledWith(2, "skills.securityVerdicts", {
       agentId: "research",
     });
@@ -316,7 +321,13 @@ describe("loadSkills", () => {
     queue.resolveNext({
       workspaceDir: "/tmp/current-alpha",
       managedSkillsDir: "/tmp/skills",
-      skills: [{ name: "Current Alpha", skillKey: "current-alpha", source: "workspace" }],
+      skills: [
+        {
+          name: "Current Alpha",
+          skillKey: "current-alpha",
+          source: "workspace",
+        },
+      ],
     });
     await secondLoad;
 
@@ -387,7 +398,10 @@ describe("loadSkills", () => {
     expect(state.skillsLoading).toBe(false);
     expect(state.clawhubVerdictsLoading).toBe(true);
 
-    resolveVerdicts({ schema: "openclaw.skills.security-verdicts.v1", items: [] });
+    resolveVerdicts({
+      schema: "openclaw.skills.security-verdicts.v1",
+      items: [],
+    });
     await Promise.resolve();
     await Promise.resolve();
 
@@ -608,12 +622,22 @@ describe("loadClawHubDetail", () => {
     const secondPending = loadClawHubDetail(state, "gitlab");
 
     queue.resolveNext({
-      skill: { slug: "github", displayName: "GitHub", createdAt: 1, updatedAt: 2 },
+      skill: {
+        slug: "github",
+        displayName: "GitHub",
+        createdAt: 1,
+        updatedAt: 2,
+      },
     });
     await firstPending;
 
     queue.resolveNext({
-      skill: { slug: "gitlab", displayName: "GitLab", createdAt: 3, updatedAt: 4 },
+      skill: {
+        slug: "gitlab",
+        displayName: "GitLab",
+        createdAt: 3,
+        updatedAt: 4,
+      },
     });
     await secondPending;
 
@@ -631,12 +655,52 @@ describe("loadClawHubDetail", () => {
     state.clawhubDetailLoading = false;
     state.connected = true;
     queue.resolveNext({
-      skill: { slug: "stale", displayName: "Stale", createdAt: 1, updatedAt: 2 },
+      skill: {
+        slug: "stale",
+        displayName: "Stale",
+        createdAt: 1,
+        updatedAt: 2,
+      },
     });
     await pending;
 
     expect(state.clawhubDetail).toBeNull();
     expect(state.clawhubDetailLoading).toBe(false);
+  });
+
+  it("passes ownerHandle to the detail request for ambiguous slugs", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({
+      skill: {
+        slug: "github",
+        displayName: "GitHub",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    });
+
+    await loadClawHubDetail(state, "github", "octocat");
+
+    expect(request).toHaveBeenCalledWith("skills.detail", {
+      slug: "github",
+      ownerHandle: "octocat",
+    });
+  });
+
+  it("omits ownerHandle from the detail request when not provided", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({
+      skill: {
+        slug: "github",
+        displayName: "GitHub",
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    });
+
+    await loadClawHubDetail(state, "github");
+
+    expect(request).toHaveBeenCalledWith("skills.detail", { slug: "github" });
   });
 });
 
@@ -753,7 +817,10 @@ describe("skill mutations", () => {
 
     const [method, params] = expectedRequest;
     expect(request).toHaveBeenCalledWith(method, params);
-    expect(state.skillMessages.github).toEqual({ kind: "success", message: expectedMessage });
+    expect(state.skillMessages.github).toEqual({
+      kind: "success",
+      message: expectedMessage,
+    });
     expect(state.skillOperation).toBeNull();
     expect(state.skillsError).toBeNull();
   });
@@ -800,7 +867,11 @@ describe("skill mutations", () => {
         hash = "hash-3";
         return {};
       }
-      return { workspaceDir: "/tmp/workspace", managedSkillsDir: "/tmp/skills", skills: [] };
+      return {
+        workspaceDir: "/tmp/workspace",
+        managedSkillsDir: "/tmp/skills",
+        skills: [],
+      };
     });
     const client = expectDefined(state.client, "connected skill mutation client");
     const runtimeConfig = createRuntimeConfigCapability({
@@ -816,8 +887,14 @@ describe("skill mutations", () => {
       await updateSkillEnabled(state, "github", true);
 
       expect(methods).toEqual(["config.set", "skills.update", "config.get", "skills.status"]);
-      expect(runtimeConfig.state.configForm).toEqual({ count: 2, skillEnabled: true });
-      expect(state.skillMessages.github).toEqual({ kind: "success", message: "Skill enabled" });
+      expect(runtimeConfig.state.configForm).toEqual({
+        count: 2,
+        skillEnabled: true,
+      });
+      expect(state.skillMessages.github).toEqual({
+        kind: "success",
+        message: "Skill enabled",
+      });
     } finally {
       runtimeConfig.dispose();
     }
@@ -927,7 +1004,9 @@ describe("skill mutations", () => {
             skills: [],
           }),
     );
-    state.client = { request: currentRequest } as unknown as SkillsState["client"];
+    state.client = {
+      request: currentRequest,
+    } as unknown as SkillsState["client"];
     state.skillsAgentRevision += 1;
     state.skillOperation = null;
 
@@ -1072,6 +1151,83 @@ describe("skill mutations", () => {
     });
   });
 
+  it("passes ownerHandle to ClawHub install for ambiguous slugs", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({});
+
+    await installFromClawHub(state, "github", false, undefined, "octocat");
+
+    expect(request).toHaveBeenCalledWith("skills.install", {
+      source: "clawhub",
+      slug: "github",
+      ownerHandle: "octocat",
+    });
+  });
+
+  it("omits ownerHandle from ClawHub install when not provided", async () => {
+    const { state, request } = createState();
+    request.mockResolvedValue({});
+
+    await installFromClawHub(state, "github");
+
+    expect(request).toHaveBeenCalledWith("skills.install", {
+      source: "clawhub",
+      slug: "github",
+    });
+  });
+
+  it("preserves ownerHandle through the acknowledge retry flow", async () => {
+    const { state, request } = createState();
+    const error = new Error("ClawHub requires acknowledgement before installing.") as Error & {
+      details?: unknown;
+    };
+    error.details = {
+      clawhubTrustCode: "clawhub_risk_acknowledgement_required",
+      version: "1.2.3",
+      warning: "REVIEW REQUIRED",
+    };
+    request.mockImplementation(async (method: string) => {
+      if (method === "skills.install" && request.mock.calls.length === 1) {
+        throw error;
+      }
+      if (method === "skills.install") {
+        return { message: "Installed github@1.2.3" };
+      }
+      return {
+        workspaceDir: "/tmp/workspace",
+        managedSkillsDir: "/tmp/skills",
+        skills: [],
+      };
+    });
+
+    await installFromClawHub(state, "github", false, undefined, "octocat");
+
+    expect(state.clawhubInstallMessage).toEqual({
+      kind: "error",
+      text: expect.stringContaining("Review the ClawHub warning"),
+      acknowledgeSlug: "github",
+      acknowledgeVersion: "1.2.3",
+      acknowledgeOwnerHandle: "octocat",
+      acknowledgeLabel: "Acknowledge risk and install",
+    });
+
+    await installFromClawHub(
+      state,
+      state.clawhubInstallMessage!.acknowledgeSlug!,
+      true,
+      state.clawhubInstallMessage!.acknowledgeVersion,
+      state.clawhubInstallMessage!.acknowledgeOwnerHandle,
+    );
+
+    expect(request).toHaveBeenNthCalledWith(2, "skills.install", {
+      source: "clawhub",
+      slug: "github",
+      ownerHandle: "octocat",
+      version: "1.2.3",
+      acknowledgeClawHubRisk: true,
+    });
+  });
+
   it("shows ClawHub trust warnings returned by successful skill installs", async () => {
     const { state, request } = createState();
     request.mockImplementation(async (method: string) => {
@@ -1211,7 +1367,9 @@ describe("skill mutations", () => {
 
       expect(request).toHaveBeenCalledTimes(2);
       expect(request).toHaveBeenNthCalledWith(1, "skills.install", expectedRequest);
-      expect(request).toHaveBeenNthCalledWith(2, "skills.status", { agentId: "beta" });
+      expect(request).toHaveBeenNthCalledWith(2, "skills.status", {
+        agentId: "beta",
+      });
       expect(state.skillsAgentId).toBe("beta");
       expect(state.skillsReport?.workspaceDir).toBe("/tmp/beta-after-install");
       expect(state.skillMessages).toEqual({});

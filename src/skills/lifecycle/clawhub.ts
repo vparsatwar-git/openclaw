@@ -62,7 +62,13 @@ type UpdateClawHubSkillResult =
       targetDir: string;
       warning?: string;
     }
-  | { ok: false; error: string; code?: ClawHubTrustErrorCode; version?: string; warning?: string };
+  | {
+      ok: false;
+      error: string;
+      code?: ClawHubTrustErrorCode;
+      version?: string;
+      warning?: string;
+    };
 
 type TrackedUpdateTarget =
   | {
@@ -77,7 +83,12 @@ type TrackedUpdateTarget =
   | { ok: false; slug: string; error: string };
 
 type ClawHubSkillInstallPreflightResult =
-  | { ok: true; action: "install" | "reuse"; integrity: string; warning?: string }
+  | {
+      ok: true;
+      action: "install" | "reuse";
+      integrity: string;
+      warning?: string;
+    }
   | { ok: false; code: string; error: string };
 
 async function resolveRequestedUpdateSlug(params: {
@@ -268,7 +279,11 @@ export async function preflightSkillFromClawHub(params: {
       await archive.cleanup().catch(() => undefined);
     }
   } catch (err) {
-    return { ok: false, code: "skill_preflight_failed", error: formatErrorMessage(err) };
+    return {
+      ok: false,
+      code: "skill_preflight_failed",
+      error: formatErrorMessage(err),
+    };
   }
 }
 
@@ -306,6 +321,7 @@ async function resolveTrackedUpdateTarget(params: {
 export async function installSkillFromClawHub(params: {
   workspaceDir: string;
   slug: string;
+  ownerHandle?: string;
   version?: string;
   expectedIntegrity?: string;
   baseUrl?: string;
@@ -322,7 +338,12 @@ export async function installSkillFromClawHub(params: {
     return await installRequestedSkillFromClawHub(params);
   }
   return await withClawPackageLifecycleLease(
-    { kind: "skill", source: "clawhub", ref: params.slug, workspace: params.workspaceDir },
+    {
+      kind: "skill",
+      source: "clawhub",
+      ref: params.slug,
+      workspace: params.workspaceDir,
+    },
     () => installRequestedSkillFromClawHub(params),
   );
 }
@@ -360,7 +381,12 @@ export async function updateSkillsFromClawHub(params: {
       continue;
     }
     const install = await withClawPackageLifecycleLease(
-      { kind: "skill", source: "clawhub", ref: tracked.slug, workspace: params.workspaceDir },
+      {
+        kind: "skill",
+        source: "clawhub",
+        ref: tracked.slug,
+        workspace: params.workspaceDir,
+      },
       () =>
         installTrackedSkillFromClawHub({
           workspaceDir: params.workspaceDir,

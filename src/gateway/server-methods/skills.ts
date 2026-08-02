@@ -87,6 +87,7 @@ function installClawHubSkillDeduped(params: ClawHubInstallParams): Promise<ClawH
   const key = JSON.stringify([
     params.workspaceDir,
     params.slug,
+    params.ownerHandle ?? null,
     params.version ?? null,
     params.force ?? false,
     params.acknowledgeClawHubRisk ?? false,
@@ -119,7 +120,9 @@ function buildRemoteAwareWorkspaceSkillStatus(resolved: ResolvedSkillsWorkspace)
     agentId: resolved.agentId,
     eligibility: {
       nodeSkills,
-      remote: getRemoteSkillEligibility({ advertiseExecNode: nodeSkills.canExec }),
+      remote: getRemoteSkillEligibility({
+        advertiseExecNode: nodeSkills.canExec,
+      }),
     },
   });
 }
@@ -314,6 +317,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
     try {
       const detail = await fetchClawHubSkillDetail({
         slug: (params as { slug: string }).slug,
+        ownerHandle: (params as { ownerHandle?: string }).ownerHandle,
       });
       respond(true, detail, undefined);
     } catch (err) {
@@ -382,7 +386,10 @@ export const skillsHandlers: GatewayRequestHandlers = {
       context,
       validate: validateSkillsProposalsListParams,
       run: (_parsedParams, resolved) =>
-        listSkillProposals({ agentId: resolved.agentId, workspaceDir: resolved.workspaceDir }),
+        listSkillProposals({
+          agentId: resolved.agentId,
+          workspaceDir: resolved.workspaceDir,
+        }),
     });
   },
   "skills.proposals.events.list": async ({ params, respond, context }) => {
@@ -658,6 +665,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
       const p = params as {
         source: "clawhub";
         slug: string;
+        ownerHandle?: string;
         version?: string;
         force?: boolean;
         acknowledgeClawHubRisk?: boolean;
@@ -665,6 +673,7 @@ export const skillsHandlers: GatewayRequestHandlers = {
       const result = await installClawHubSkillDeduped({
         workspaceDir: workspaceDirRaw,
         slug: p.slug,
+        ownerHandle: p.ownerHandle,
         version: p.version,
         force: Boolean(p.force),
         ...(p.acknowledgeClawHubRisk ? { acknowledgeClawHubRisk: true } : {}),

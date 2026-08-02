@@ -113,7 +113,9 @@ describe("skills gateway handlers (clawhub)", () => {
       agentId === "research" ? "/tmp/research-workspace" : "/tmp/workspace",
     );
 
-    const { ok, error } = await callSkillsHandler("skills.status", { agentId: "research" });
+    const { ok, error } = await callSkillsHandler("skills.status", {
+      agentId: "research",
+    });
 
     expect(ok).toBe(true);
     expect(error).toBeUndefined();
@@ -285,7 +287,13 @@ describe("skills gateway handlers (clawhub)", () => {
     expect(ok).toBe(true);
     expect(error).toBeUndefined();
     const result = response as
-      | { ok?: boolean; message?: string; slug?: string; version?: string; warning?: string }
+      | {
+          ok?: boolean;
+          message?: string;
+          slug?: string;
+          version?: string;
+          warning?: string;
+        }
       | undefined;
     expect(result?.ok).toBe(true);
     expect(result?.message).toBe("Installed calendar@1.2.3");
@@ -321,6 +329,65 @@ describe("skills gateway handlers (clawhub)", () => {
     const [firstResult, retryResult] = await Promise.all([first, reconnectRetry]);
     expect(firstResult.ok).toBe(true);
     expect(retryResult.ok).toBe(true);
+  });
+
+  it("does not deduplicate concurrent installs for different publishers of the same slug", async () => {
+    let finishInstallA: ((value: unknown) => void) | undefined;
+    let finishInstallB: ((value: unknown) => void) | undefined;
+    installSkillFromClawHubMock
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishInstallA = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishInstallB = resolve;
+        }),
+      );
+
+    const paramsA = {
+      source: "clawhub",
+      slug: "imap-smtp-email",
+      ownerHandle: "gzlicanyi",
+    } as const;
+    const paramsB = {
+      source: "clawhub",
+      slug: "imap-smtp-email",
+      ownerHandle: "wangchenyu8",
+    } as const;
+
+    const installA = callSkillsHandler("skills.install", paramsA);
+    const installB = callSkillsHandler("skills.install", paramsB);
+
+    // Both installs should be in flight (not deduplicated)
+    await vi.waitFor(() => expect(installSkillFromClawHubMock).toHaveBeenCalledTimes(2));
+
+    finishInstallA?.({
+      ok: true,
+      slug: "imap-smtp-email",
+      version: "1.0.0",
+      targetDir: "/tmp/workspace/skills/imap-smtp-email-gzlicanyi",
+    });
+    finishInstallB?.({
+      ok: true,
+      slug: "imap-smtp-email",
+      version: "2.0.0",
+      targetDir: "/tmp/workspace/skills/imap-smtp-email-wangchenyu8",
+    });
+
+    const [resultA, resultB] = await Promise.all([installA, installB]);
+    expect(resultA.ok).toBe(true);
+    expect(resultB.ok).toBe(true);
+    // Verify both were called with their respective ownerHandle
+    expect(installSkillFromClawHubMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ ownerHandle: "gzlicanyi" }),
+    );
+    expect(installSkillFromClawHubMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ ownerHandle: "wangchenyu8" }),
+    );
   });
 
   it("returns ClawHub skill install trust warnings in Gateway error details", async () => {
@@ -478,7 +545,12 @@ describe("skills gateway handlers (clawhub)", () => {
           skillKey?: string;
           config?: {
             source?: string;
-            results?: Array<{ ok?: boolean; slug?: string; version?: string; warning?: string }>;
+            results?: Array<{
+              ok?: boolean;
+              slug?: string;
+              version?: string;
+              warning?: string;
+            }>;
           };
         }
       | undefined;
