@@ -47,7 +47,6 @@ vi.mock("./manifest-registry-installed.js", () => ({
 
 import {
   hasRuntimeSyntheticAuthCandidateRef,
-  resolveRuntimeSyntheticAuthCandidateRefs,
   resolveRuntimeSyntheticAuthProviderRefState,
   resolveRuntimeSyntheticAuthProviderRefs,
 } from "./synthetic-auth.runtime.js";
@@ -133,11 +132,6 @@ describe("synthetic auth runtime refs", () => {
       refs: [],
       complete: false,
     });
-    expect(resolveRuntimeSyntheticAuthCandidateRefs()).toStrictEqual([
-      "local-provider",
-      "local-cli",
-      "remote-provider",
-    ]);
     expect(hasRuntimeSyntheticAuthCandidateRef({ providerRefs: ["remote-provider"] })).toBe(true);
     expect(hasRuntimeSyntheticAuthCandidateRef({ providerRefs: ["unknown"] })).toBe(false);
   });

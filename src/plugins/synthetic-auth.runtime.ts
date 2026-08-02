@@ -38,7 +38,7 @@ function resolveManifestSyntheticAuthProviderRefState(
 }
 
 /** Lists positive synthetic-auth candidates without treating derived absence as authoritative. */
-export function resolveRuntimeSyntheticAuthCandidateRefs(
+function resolveRuntimeSyntheticAuthCandidateRefs(
   params: SyntheticAuthProviderRefParams = {},
 ): string[] {
   const registry = getPluginRegistryState()?.activeRegistry;
