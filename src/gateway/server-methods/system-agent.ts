@@ -746,6 +746,12 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             ...(reply.sensitive === true ? { sensitive: true } : {}),
             ...(reply.wizardInputPending === true ? { wizardInputPending: true } : {}),
             ...(reply.question ? { question: reply.question } : {}),
+            // Delegated approvals can only be resolved by an operator in the
+            // OpenClaw UI; a messaging user cannot apply them by replying
+            // "yes". The actionable hint already lives in `reply` (the engine's
+            // operatorApprovalOnly branch points at the operator UI / CLI), so
+            // we don't extend the closed `SystemAgentChatResult` protocol with
+            // a separate hint field here.
             ...(proposalId ? { needsApproval: true, proposalId } : {}),
           },
           undefined,
