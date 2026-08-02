@@ -540,6 +540,12 @@ type SessionEntryCore = SessionRestartRecoveryState &
     contextTokens?: number;
     contextBudgetStatus?: SessionContextBudgetStatus;
     compactionCount?: number;
+    /** Last byte-triggered preflight compaction active transcript size, in bytes. */
+    transcriptBytesCompactionBytes?: number;
+    /** Byte threshold used for the last byte-triggered preflight compaction. */
+    transcriptBytesCompactionThreshold?: number;
+    /** Session id whose transcript size was recorded after the last byte compaction. */
+    transcriptBytesCompactionSessionId?: string;
     compactionCheckpoints?: SessionCompactionCheckpoint[];
     memoryFlush?: MemoryFlushState;
     cliSessionIds?: Record<string, string>;
