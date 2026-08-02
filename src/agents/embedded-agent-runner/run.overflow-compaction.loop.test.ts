@@ -937,6 +937,76 @@ describe("overflow compaction in run loop", () => {
     expect(result.meta.error).toBeUndefined();
   });
 
+  it("continues exactly once when persisted mid-turn truncation is a no-op", async () => {
+    mockedRunEmbeddedAttempt
+      .mockResolvedValueOnce(
+        makeAttemptResult({
+          promptError: null,
+          preflightRecovery: {
+            route: "truncate_tool_results_only",
+            source: "mid-turn",
+            handled: true,
+            truncatedCount: 0,
+          },
+          latestMcpAppChannelView: { viewId: "view-before-retry" },
+        }),
+      )
+      .mockResolvedValueOnce(makeAttemptResult({ promptError: null }));
+
+    const result = await runEmbeddedAgent({
+      ...baseParams,
+      promptCacheKey: "stable-cache-key",
+    });
+
+    expect(mockedCompactDirect).not.toHaveBeenCalled();
+    expect(mockedTruncateOversizedToolResultsInSession).not.toHaveBeenCalled();
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+    expectRetryContinuesFromTranscript();
+    const initialParams = requireMockCallArg(mockedRunEmbeddedAttempt, 0);
+    const retryParams = requireMockCallArg(mockedRunEmbeddedAttempt, 1);
+    expect(retryParams.sessionId).toBe(initialParams.sessionId);
+    expect(initialParams.promptCacheKey).toBe("stable-cache-key");
+    expect(retryParams.promptCacheKey).toBe(initialParams.promptCacheKey);
+    expectLogIncludes(mockedLog.info, "retrying from current transcript");
+    expect(result.latestMcpAppChannelView).toEqual({ viewId: "view-before-retry" });
+    expect(result.meta.error).toBeUndefined();
+  });
+
+  it("still compacts after a real provider overflow follows a no-op precheck", async () => {
+    mockedRunEmbeddedAttempt
+      .mockResolvedValueOnce(
+        makeAttemptResult({
+          promptError: null,
+          preflightRecovery: {
+            route: "truncate_tool_results_only",
+            source: "mid-turn",
+            handled: true,
+            truncatedCount: 0,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(makeAttemptResult({ promptError: makeOverflowError() }))
+      .mockResolvedValueOnce(makeAttemptResult({ promptError: null }));
+    mockedCompactDirect.mockResolvedValueOnce(
+      makeCompactionSuccess({
+        summary: "Compacted after provider rejection",
+        firstKeptEntryId: "entry-provider-overflow",
+        tokensBefore: 155000,
+      }),
+    );
+
+    const result = await runEmbeddedAgent(baseParams);
+
+    expect(mockedCompactDirect).toHaveBeenCalledTimes(1);
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(3);
+    expectRetryContinuesFromTranscript();
+    expectLogIncludes(
+      mockedLog.warn,
+      "context overflow detected (attempt 1/3); attempting auto-compaction",
+    );
+    expect(result.meta.error).toBeUndefined();
+  });
+
   it("falls back to compaction when early truncate-only recovery does not help", async () => {
     mockedRunEmbeddedAttempt
       .mockResolvedValueOnce(
