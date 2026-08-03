@@ -54,6 +54,7 @@ import type {
   PreparedCliRunContext,
   RunCliAgentParams,
 } from "./cli-runner/types.js";
+import { preserveCliSessionBindingOnRecoveryAbort } from "./cli-session.js";
 import { claudeCliSessionTranscriptHasContent as claudeCliSessionTranscriptHasContentImpl } from "./command/attempt-execution.helpers.js";
 import { classifyFailoverReason, isFailoverErrorMessage } from "./embedded-agent-helpers.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
@@ -114,6 +115,38 @@ function resolveReusableCliSessionId(reusableCliSession: CliReusableSession): st
   return reusableCliSession.mode === "reuse" || reusableCliSession.mode === "reuse-with-drift"
     ? reusableCliSession.sessionId
     : undefined;
+}
+
+type CliNonReplayableReason = NonNullable<CliOutput["nonReplayableReason"]>;
+
+function formatCliNonReplayableTurnError(reason: CliNonReplayableReason): string {
+  if (reason === "synthetic_placeholder") {
+    return "Claude CLI did not produce an assistant response after bounded same-session recovery. Retry the request manually.";
+  }
+  if (reason === "live_session_changed") {
+    return "Claude CLI live session changed before recovery could safely reuse its original process. Retry the request manually.";
+  }
+  if (reason === "cancelled" || reason === "aborted") {
+    return "Claude CLI cancelled the turn before producing an assistant response. Review any possible tool effects before retrying manually.";
+  }
+  if (reason === "failed") {
+    return "Claude CLI failed the turn before producing an assistant response. Review any possible tool effects before retrying manually.";
+  }
+  if (reason === "captured_tool_activity") {
+    return "Claude CLI ended without an assistant response while tool activity could not be verified. Review any possible tool effects before retrying manually.";
+  }
+  if (reason === "replay_unsafe_activity") {
+    return "Claude CLI produced unexpected session activity before its response completed. Check the session before retrying manually.";
+  }
+  return "Claude CLI ended without an assistant response after a tool action was approved or completed. Review any tool effects before retrying manually.";
+}
+
+function getCliNonReplayableReason(error: unknown): CliNonReplayableReason | undefined {
+  if (!isFailoverError(error) || error.code !== "cli_non_replayable_incomplete_turn") {
+    return undefined;
+  }
+  return (error as FailoverError & { nonReplayableReason?: CliNonReplayableReason })
+    .nonReplayableReason;
 }
 
 function shouldRetryFreshCliSessionAfterFailover(params: {
@@ -625,6 +658,19 @@ export async function runPreparedCliAgent(
     isClaudeCliProvider(params.provider) && context.contextWindowInfo
       ? { contextTokens: context.contextWindowInfo.tokens }
       : {};
+  const buildNonReplayableError = (reason: CliNonReplayableReason, cause: unknown) =>
+    Object.assign(
+      new FailoverError(formatCliNonReplayableTurnError(reason), {
+        reason: "empty_response",
+        provider: params.provider,
+        model: context.modelId,
+        sessionId: params.sessionId,
+        lane: params.lane,
+        code: "cli_non_replayable_incomplete_turn",
+        cause,
+      }),
+      { nonReplayableReason: reason },
+    );
   const isolatedCompletion = params.isolatedCompletion === true;
   const hookRunner = isolatedCompletion ? undefined : getGlobalHookRunner();
   const hasLlmInputHooks = hookRunner?.hasHooks("llm_input") === true;
@@ -803,19 +849,37 @@ export async function runPreparedCliAgent(
     return { payloads, delivered, visibleText };
   };
 
-  const buildDeliveredFailureResult = (
+  const buildTerminalFailureResult = (
     error: unknown,
-    evidence: NonNullable<ReturnType<typeof getCliMessagingDeliveryEvidence>>,
+    evidence?: NonNullable<ReturnType<typeof getCliMessagingDeliveryEvidence>>,
   ): EmbeddedAgentRunResult => {
     const message = formatErrorMessage(error);
-    const { payloads } = resolveCliSourceReplyMirror(evidence);
-    deliveredMessagingSideEffect = true;
+    const nonReplayableReason = getCliNonReplayableReason(error);
+    const { payloads } = evidence
+      ? resolveCliSourceReplyMirror(evidence)
+      : { payloads: [{ text: message, isError: true }] };
+    if (evidence) {
+      deliveredMessagingSideEffect = true;
+    }
     return {
       ...(payloads.length > 0 ? { payloads } : {}),
       meta: {
         durationMs: Date.now() - context.started,
         systemPromptReport: context.systemPromptReport,
         stopReason: "error",
+        ...(nonReplayableReason
+          ? {
+              replayInvalid: true,
+              error: {
+                kind: "incomplete_turn" as const,
+                message,
+                fallbackSafe: false,
+              },
+              ...(nonReplayableReason === "cancelled" || nonReplayableReason === "aborted"
+                ? { aborted: true }
+                : {}),
+            }
+          : {}),
         executionTrace: {
           winnerProvider: params.provider,
           winnerModel: context.modelId,
@@ -840,29 +904,35 @@ export async function runPreparedCliAgent(
           refusal: false,
         },
         agentMeta: {
-          sessionId: "",
+          sessionId: evidence
+            ? ""
+            : (params.cliSessionBinding?.sessionId ?? params.sessionId ?? ""),
           provider: params.provider,
           model: context.modelId,
           ...preparedContextAgentMeta,
-          ...(sessionBindingDisabled || resolveReusableCliSessionId(context.reusableCliSession)
+          ...(!evidence && !sessionBindingDisabled && params.cliSessionBinding
+            ? { cliSessionBinding: params.cliSessionBinding }
+            : {}),
+          ...(sessionBindingDisabled ||
+          (evidence && resolveReusableCliSessionId(context.reusableCliSession))
             ? { clearCliSessionBinding: true }
             : {}),
         },
       },
-      didSendViaMessagingTool: true,
-      ...(evidence.didDeliverSourceReplyViaMessageTool
+      ...(evidence ? { didSendViaMessagingTool: true } : {}),
+      ...(evidence?.didDeliverSourceReplyViaMessageTool
         ? { didDeliverSourceReplyViaMessageTool: true }
         : {}),
-      ...(evidence.messagingToolSentTexts?.length
+      ...(evidence?.messagingToolSentTexts?.length
         ? { messagingToolSentTexts: evidence.messagingToolSentTexts }
         : {}),
-      ...(evidence.messagingToolSentMediaUrls?.length
+      ...(evidence?.messagingToolSentMediaUrls?.length
         ? { messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls }
         : {}),
-      ...(evidence.messagingToolSentTargets?.length
+      ...(evidence?.messagingToolSentTargets?.length
         ? { messagingToolSentTargets: evidence.messagingToolSentTargets }
         : {}),
-      ...(evidence.messagingToolSourceReplyPayloads?.length
+      ...(evidence?.messagingToolSourceReplyPayloads?.length
         ? { messagingToolSourceReplyPayloads: evidence.messagingToolSourceReplyPayloads }
         : {}),
     };
@@ -981,6 +1051,7 @@ export async function runPreparedCliAgent(
     options?: {
       timeoutMs?: number;
       forkCliSessionOnResume?: boolean;
+      requiredClaudeLiveSessionGeneration?: string;
       resumeAt?: string;
       onForkSuccessorPersisted?: (sessionId: string) => void;
     },
@@ -988,6 +1059,8 @@ export async function runPreparedCliAgent(
     const timeoutMs = options?.timeoutMs ?? params.timeoutMs;
     const forkCliSessionOnResume =
       options?.forkCliSessionOnResume ?? context.params.forkCliSessionOnResume;
+    const requiredClaudeLiveSessionGeneration =
+      options?.requiredClaudeLiveSessionGeneration ?? context.requiredClaudeLiveSessionGeneration;
     const cliSessionResumeAt =
       cliSessionIdToUse && forkCliSessionOnResume
         ? (options?.resumeAt ??
@@ -1004,11 +1077,13 @@ export async function runPreparedCliAgent(
     const attemptContext =
       timeoutMs === params.timeoutMs &&
       forkCliSessionOnResume === context.params.forkCliSessionOnResume &&
+      requiredClaudeLiveSessionGeneration === context.requiredClaudeLiveSessionGeneration &&
       cliSessionResumeAt === context.params.cliSessionResumeAt &&
       persistCliSessionForkSuccessor === context.params.persistCliSessionForkSuccessor
         ? context
         : {
             ...context,
+            requiredClaudeLiveSessionGeneration,
             params: {
               ...context.params,
               timeoutMs,
@@ -1029,22 +1104,46 @@ export async function runPreparedCliAgent(
     const assistantText = sourceReplyMirror.delivered
       ? (sourceReplyMirror.visibleText ?? "")
       : output.text.trim();
+    // Intentional silent replies must not conceal owner-proven tool effects or a
+    // lifecycle placeholder that still needs its one safe same-session retry.
+    const syntheticPlaceholder = output.retryableSyntheticPlaceholder === true;
+    const nonReplayableReason = output.nonReplayableReason;
     if (
       !assistantText &&
       !output.didSendViaMessagingTool &&
-      params.allowEmptyAssistantReplyAsSilent !== true
+      (nonReplayableReason ||
+        syntheticPlaceholder ||
+        params.allowEmptyAssistantReplyAsSilent !== true)
     ) {
       const emptyOutputDiagnostics = formatCliEmptyOutputDiagnostics(output);
       if (emptyOutputDiagnostics) {
         cliBackendLog.warn(`cli empty response diagnostics: ${emptyOutputDiagnostics}`);
       }
-      throw attachCliMessagingDeliveryEvidence(
-        new FailoverError("CLI backend returned an empty response.", {
+      const emptyResponseError = new FailoverError(
+        nonReplayableReason
+          ? formatCliNonReplayableTurnError(nonReplayableReason)
+          : syntheticPlaceholder
+            ? "Claude CLI resumed with a synthetic placeholder instead of processing the user message."
+            : "CLI backend returned an empty response.",
+        {
           reason: "empty_response",
           provider: params.provider,
           model: context.modelId,
           sessionId: params.sessionId,
           lane: params.lane,
+          ...(nonReplayableReason
+            ? { code: "cli_non_replayable_incomplete_turn" }
+            : syntheticPlaceholder
+              ? { code: "cli_synthetic_placeholder_empty" }
+              : {}),
+        },
+      );
+      throw attachCliMessagingDeliveryEvidence(
+        Object.assign(emptyResponseError, {
+          ...(nonReplayableReason ? { nonReplayableReason } : {}),
+          ...(syntheticPlaceholder && output.liveSessionGeneration
+            ? { syntheticLiveSessionGeneration: output.liveSessionGeneration }
+            : {}),
         }),
         output,
       );
@@ -1375,11 +1474,11 @@ export async function runPreparedCliAgent(
       }
     };
 
-    const finishDeliveredFailure = async (
+    const finishTerminalFailure = async (
       error: unknown,
     ): Promise<EmbeddedAgentRunResult | undefined> => {
       const evidence = getCliMessagingDeliveryEvidence(error);
-      if (!evidence) {
+      if (!evidence && !getCliNonReplayableReason(error)) {
         return undefined;
       }
       await runCliAgentEndHook(params, {
@@ -1387,7 +1486,7 @@ export async function runPreparedCliAgent(
         ctx: hookContext,
         hookRunner,
       });
-      return buildDeliveredFailureResult(error, evidence);
+      return buildTerminalFailureResult(error, evidence);
     };
 
     if (hasBeforeAgentRunHooks && hookRunner) {
@@ -1469,16 +1568,67 @@ export async function runPreparedCliAgent(
         reusableCliSessionId,
       );
     } catch (err) {
-      const deliveredFailure = await finishDeliveredFailure(err);
-      if (deliveredFailure) {
-        return deliveredFailure;
-      }
       let recoveryError = err;
+      if (
+        isFailoverError(recoveryError) &&
+        recoveryError.reason === "empty_response" &&
+        recoveryError.code === "cli_synthetic_placeholder_empty" &&
+        isClaudeCliProvider(params.provider) &&
+        reusableCliSessionId &&
+        !params.forkCliSessionOnResume &&
+        !context.mcpDeliveryCapture &&
+        !params.abortSignal?.aborted &&
+        !getCliMessagingDeliveryEvidence(recoveryError)
+      ) {
+        const requiredLiveSessionGeneration = (
+          recoveryError as FailoverError & { syntheticLiveSessionGeneration?: string }
+        ).syntheticLiveSessionGeneration;
+        const retryTimeoutMs = params.timeoutMs - (Date.now() - context.started);
+        if (retryTimeoutMs > 0 && requiredLiveSessionGeneration) {
+          cliBackendLog.warn(
+            `cli synthetic placeholder retry: provider=${params.provider} model=${context.modelId} sessionKey=${params.sessionKey ?? "none"}`,
+          );
+          try {
+            return await finishCliAttempt(
+              await executeCliAttempt(reusableCliSessionId, {
+                timeoutMs: retryTimeoutMs,
+                forkCliSessionOnResume: false,
+                requiredClaudeLiveSessionGeneration: requiredLiveSessionGeneration,
+              }),
+              reusableCliSessionId,
+            );
+          } catch (retryError) {
+            if (params.abortSignal?.aborted) {
+              throw preserveCliSessionBindingOnRecoveryAbort(
+                params.abortSignal,
+                params.cliSessionBinding,
+              );
+            }
+            const sessionChanged =
+              isFailoverError(retryError) &&
+              (retryError.code === "cli_live_session_changed" ||
+                retryError.code === "cli_live_session_missing");
+            recoveryError =
+              getCliMessagingDeliveryEvidence(retryError) || getCliNonReplayableReason(retryError)
+                ? retryError
+                : buildNonReplayableError(
+                    sessionChanged ? "live_session_changed" : "synthetic_placeholder",
+                    retryError,
+                  );
+          }
+        } else {
+          recoveryError = buildNonReplayableError("synthetic_placeholder", recoveryError);
+        }
+      }
+      const terminalFailure = await finishTerminalFailure(recoveryError);
+      if (terminalFailure) {
+        return terminalFailure;
+      }
       if (
         params.forkCliSessionOnResume &&
         resumeCheckpointId &&
         context.preparedBackend.backend.resumeAtArg &&
-        isUnsupportedCliResumeAtError(err, context.preparedBackend.backend.resumeAtArg)
+        isUnsupportedCliResumeAtError(recoveryError, context.preparedBackend.backend.resumeAtArg)
       ) {
         recoveryError = new FailoverError("CLI backend cannot resume from the stored checkpoint.", {
           reason: "session_expired",
@@ -1487,7 +1637,7 @@ export async function runPreparedCliAgent(
           sessionId: params.sessionId,
           lane: params.lane,
           status: resolveFailoverStatus("session_expired"),
-          cause: err,
+          cause: recoveryError,
         });
       }
       if (isFailoverError(recoveryError)) {
@@ -1528,7 +1678,7 @@ export async function runPreparedCliAgent(
               }),
             );
           } catch (forkError) {
-            const deliveredForkFailure = await finishDeliveredFailure(forkError);
+            const deliveredForkFailure = await finishTerminalFailure(forkError);
             if (deliveredForkFailure) {
               return deliveredForkFailure;
             }
@@ -1574,7 +1724,7 @@ export async function runPreparedCliAgent(
               }),
             );
           } catch (retryErr) {
-            const deliveredRetryFailure = await finishDeliveredFailure(retryErr);
+            const deliveredRetryFailure = await finishTerminalFailure(retryErr);
             if (deliveredRetryFailure) {
               return deliveredRetryFailure;
             }

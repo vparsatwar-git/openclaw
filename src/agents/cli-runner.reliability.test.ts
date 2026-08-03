@@ -65,8 +65,14 @@ import { prepareCliRunContext } from "./cli-runner/prepare.js";
 import { hashCliReseedPrompt } from "./cli-runner/reseed-envelope.js";
 import * as sessionHistoryModule from "./cli-runner/session-history.js";
 import type { PreparedCliRunContext } from "./cli-runner/types.js";
+import {
+  preserveCliSessionBindingOnRecoveryAbort,
+  shouldClearFailedCliSessionBinding,
+} from "./cli-session.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "./harness/hook-history.js";
+import { runWithModelFallback } from "./model-fallback-runner.js";
 
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 
@@ -1998,6 +2004,721 @@ describe("runCliAgent reliability", () => {
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
     expect(clearBeforeRetry).not.toHaveBeenCalled();
   });
+
+  it.each(
+    [
+      {
+        label: "replays an expired synthetic placeholder on the original live session and model",
+        secondPlaceholder: false,
+        exhaustedBudget: false,
+        interleavedReplacement: false,
+        abortTiming: undefined,
+      },
+      {
+        label: "does not replay a second synthetic placeholder",
+        secondPlaceholder: true,
+        exhaustedBudget: false,
+        interleavedReplacement: false,
+        abortTiming: undefined,
+      },
+      {
+        label: "does not replay a synthetic placeholder after the original timeout budget expires",
+        secondPlaceholder: false,
+        exhaustedBudget: true,
+        interleavedReplacement: false,
+        abortTiming: undefined,
+      },
+      {
+        label: "does not replay on a replacement process queued between synthetic attempts",
+        secondPlaceholder: false,
+        exhaustedBudget: false,
+        interleavedReplacement: true,
+        abortTiming: undefined,
+      },
+      {
+        label: "preserves caller cancellation while the pinned retry is queued",
+        secondPlaceholder: false,
+        exhaustedBudget: false,
+        interleavedReplacement: true,
+        abortTiming: "queued" as const,
+      },
+      {
+        label: "preserves caller cancellation while the pinned retry is in flight",
+        secondPlaceholder: false,
+        exhaustedBudget: false,
+        interleavedReplacement: false,
+        abortTiming: "inflight" as const,
+      },
+    ].flatMap((scenario) =>
+      (scenario.abortTiming
+        ? (["abort-error", "custom-error", "primitive", "function", "nan", "timeout"] as const)
+        : (["abort-error"] as const)
+      ).flatMap((abortReason) => [
+        {
+          ...scenario,
+          label: scenario.abortTiming ? `${scenario.label} (${abortReason})` : scenario.label,
+          abortReason,
+          allowSilent: false,
+        },
+        {
+          ...scenario,
+          label: `${scenario.label}${scenario.abortTiming ? ` (${abortReason})` : ""} when intentional empty replies are allowed`,
+          abortReason,
+          allowSilent: true,
+        },
+      ]),
+    ),
+  )(
+    "$label",
+    async ({
+      secondPlaceholder,
+      exhaustedBudget,
+      interleavedReplacement,
+      abortTiming,
+      abortReason,
+      allowSilent,
+    }) => {
+      vi.useFakeTimers();
+      supervisorSpawnMock.mockClear();
+      const clearBeforeRetry = vi.fn(async () => true);
+      const hookRunner = {
+        hasHooks: vi.fn((hookName: string) => hookName === "agent_end"),
+        runAgentEnd: vi.fn(async (_event: unknown) => undefined),
+      };
+      setHookRunnerForTest(hookRunner);
+      const writtenPrompts: string[] = [];
+      const replacementPrompts: string[] = [];
+      const abortController = new AbortController();
+      const callerAbort =
+        abortReason === "primitive"
+          ? "caller cancelled synthetic recovery"
+          : abortReason === "nan"
+            ? Number.NaN
+            : abortReason === "function"
+              ? () => undefined
+              : Object.assign(
+                  new Error("caller cancelled synthetic recovery"),
+                  abortReason === "abort-error"
+                    ? { name: "AbortError" }
+                    : abortReason === "timeout"
+                      ? { name: "TimeoutError" }
+                      : {},
+                );
+      let firstWriteReady: (() => void) | undefined;
+      const firstWrite = new Promise<void>((resolve) => {
+        firstWriteReady = resolve;
+      });
+      let replacementWriteReady: (() => void) | undefined;
+      const replacementWrite = new Promise<void>((resolve) => {
+        replacementWriteReady = resolve;
+      });
+      let releaseReplacementWrite: (() => void) | undefined;
+      const replacementWriteReleased = new Promise<void>((resolve) => {
+        releaseReplacementWrite = resolve;
+      });
+
+      supervisorSpawnMock.mockImplementation(async (...args: unknown[]) => {
+        const input = args[0] as { onStdout?: (chunk: string) => void };
+        const replacement = supervisorSpawnMock.mock.calls.length > 1;
+        const emitLines = (lines: unknown[]) =>
+          input.onStdout?.(`${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+        return {
+          runId: "live-synthetic-same-session",
+          pid: 3303,
+          startedAtMs: Date.now(),
+          stdin: {
+            write: vi.fn((data: string, callback?: (error?: Error | null) => void) => {
+              if (replacement) {
+                replacementPrompts.push(data);
+                const finishReplacement = () => {
+                  emitLines([
+                    { type: "system", subtype: "init", session_id: "replacement-live" },
+                    {
+                      type: "result",
+                      session_id: "replacement-live",
+                      result: "replacement answer",
+                    },
+                  ]);
+                  callback?.();
+                };
+                if (abortTiming === "queued") {
+                  replacementWriteReady?.();
+                  void replacementWriteReleased.then(finishReplacement);
+                } else {
+                  finishReplacement();
+                }
+                return;
+              }
+              writtenPrompts.push(data);
+              if (abortTiming === "inflight" && writtenPrompts.length === 2) {
+                abortController.abort(callerAbort);
+                callback?.();
+                return;
+              }
+              if (writtenPrompts.length === 1) {
+                emitLines([
+                  { type: "system", subtype: "init", session_id: "retained-live" },
+                  {
+                    type: "assistant",
+                    session_id: "retained-live",
+                    message: {
+                      model: "<synthetic>",
+                      role: "assistant",
+                      content: [{ type: "text", text: "No response requested." }],
+                    },
+                  },
+                  { type: "result", session_id: "retained-live", result: "" },
+                ]);
+                firstWriteReady?.();
+              } else if (secondPlaceholder) {
+                emitLines([
+                  {
+                    type: "assistant",
+                    session_id: "retained-live",
+                    message: {
+                      model: "<synthetic>",
+                      role: "assistant",
+                      content: [{ type: "text", text: "No response requested." }],
+                    },
+                  },
+                  { type: "result", session_id: "retained-live", result: "" },
+                ]);
+              } else {
+                emitLines([
+                  {
+                    type: "assistant",
+                    session_id: "retained-live",
+                    message: {
+                      model: "claude-sonnet-5",
+                      role: "assistant",
+                      content: [{ type: "text", text: "original model answer" }],
+                    },
+                  },
+                  {
+                    type: "result",
+                    session_id: "retained-live",
+                    result: "original model answer",
+                  },
+                ]);
+              }
+              callback?.();
+            }),
+            end: vi.fn(),
+          },
+          wait: vi.fn(() => new Promise(() => {})),
+          cancel: vi.fn(),
+        };
+      });
+
+      const backend = {
+        command: "claude",
+        args: ["-p", "--output-format", "stream-json"],
+        resumeArgs: ["-p", "--resume", "{sessionId}", "--output-format", "stream-json"],
+        output: "jsonl" as const,
+        input: "stdin" as const,
+        modelArg: "--model",
+        sessionArgs: ["--session-id", "{sessionId}"],
+        sessionMode: "always" as const,
+        liveSession: "claude-stdio" as const,
+        serialize: true,
+      };
+      const context = buildPreparedContext({
+        sessionKey: "agent:main:synthetic-same-session",
+        cliSessionId: "retained-live",
+        provider: "claude-cli",
+        model: "claude-sonnet-5",
+      });
+      context.preparedBackend.backend = backend;
+      context.backendResolved.config = backend;
+      context.params.timeoutMs = 60_000;
+      context.params.cliSessionBinding = { sessionId: "retained-live" };
+      context.params.onBeforeFreshCliSessionRetry = clearBeforeRetry;
+      context.params.allowEmptyAssistantReplyAsSilent = allowSilent;
+      context.params.abortSignal = abortTiming ? abortController.signal : undefined;
+      context.params.config = {
+        agents: {
+          defaults: {
+            model: {
+              primary: "claude-cli/claude-sonnet-5",
+              fallbacks: ["anthropic/claude-sonnet-4-6"],
+            },
+          },
+        },
+      };
+      if (exhaustedBudget) {
+        context.started -= 30_001;
+      }
+
+      const run = vi.fn(async (provider: string, model: string) => {
+        if (provider !== "claude-cli" || model !== "claude-sonnet-5") {
+          throw new Error(`unsafe fallback invoked: ${provider}/${model}`);
+        }
+        return await runPreparedCliAgent(context);
+      });
+      const resultPromise = runWithModelFallback({
+        cfg: context.params.config,
+        provider: "claude-cli",
+        model: "claude-sonnet-5",
+        manifestPlugins: [],
+        skipAuthProfileRuntime: true,
+        abortSignal: context.params.abortSignal,
+        run,
+        classifyResult: ({ result, provider, model }) =>
+          classifyEmbeddedAgentRunResultForModelFallback({ result, provider, model }),
+      });
+      const cancellationAssertion = abortTiming
+        ? resultPromise.then(
+            () => {
+              throw new Error("expected caller cancellation");
+            },
+            (error: unknown) => {
+              if (typeof callerAbort === "string" || typeof callerAbort === "number") {
+                expect(error).toMatchObject({ name: "AbortError" });
+                expect(Object.is((error as Error).cause, callerAbort)).toBe(true);
+              } else {
+                expect(error).toBe(callerAbort);
+              }
+              return error;
+            },
+          )
+        : undefined;
+      await firstWrite;
+      const replacementRun = interleavedReplacement
+        ? executePreparedCliRun({
+            ...context,
+            params: {
+              ...context.params,
+              runId: "run-interleaved-replacement",
+              prompt: "interleaved replacement",
+              abortSignal: undefined,
+            },
+            reusableCliSession: { mode: "none" },
+          })
+        : undefined;
+      await vi.advanceTimersByTimeAsync(30_000);
+      if (abortTiming === "queued") {
+        await replacementWrite;
+        abortController.abort(callerAbort);
+        releaseReplacementWrite?.();
+      }
+      if (abortTiming) {
+        const markedAbort = await cancellationAssertion;
+        expect(
+          shouldClearFailedCliSessionBinding({
+            error: markedAbort,
+            binding: context.params.cliSessionBinding,
+          }),
+        ).toBe(abortReason === "timeout");
+        if (typeof callerAbort === "string") {
+          const unrelatedAbort = Object.assign(new Error(callerAbort, { cause: callerAbort }), {
+            name: "AbortError",
+          });
+          expect(
+            shouldClearFailedCliSessionBinding({
+              error: unrelatedAbort,
+              binding: { sessionId: "retained-live" },
+            }),
+          ).toBe(true);
+        }
+        expect(run).toHaveBeenCalledOnce();
+        expect(hookRunner.runAgentEnd).not.toHaveBeenCalled();
+        expect(writtenPrompts).toHaveLength(abortTiming === "queued" ? 1 : 2);
+        if (abortTiming === "queued") {
+          expect((await replacementRun)?.text).toBe("replacement answer");
+          expect(replacementPrompts).toHaveLength(1);
+        }
+        expect(supervisorSpawnMock).toHaveBeenCalledTimes(abortTiming === "queued" ? 2 : 1);
+        expect(clearBeforeRetry).not.toHaveBeenCalled();
+        return;
+      }
+      const { result } = await resultPromise;
+
+      if (secondPlaceholder || exhaustedBudget || interleavedReplacement) {
+        expect(result.payloads).toEqual([
+          expect.objectContaining({ text: expect.stringMatching(/retry/i), isError: true }),
+        ]);
+        expect(result.meta.replayInvalid).toBe(true);
+        expect(result.meta.error).toMatchObject({ kind: "incomplete_turn", fallbackSafe: false });
+      } else {
+        expect(result.payloads).toEqual([{ text: "original model answer" }]);
+        expect(result.meta.agentMeta?.model).toBe("claude-sonnet-5");
+      }
+      expect(run).toHaveBeenCalledOnce();
+      expect(result.meta.agentMeta?.cliSessionBinding?.sessionId).toBe("retained-live");
+      expect(result.meta.agentMeta?.cliSessionBinding).not.toHaveProperty("liveSessionGeneration");
+      expect(hookRunner.runAgentEnd).toHaveBeenCalledOnce();
+      expect(hookRunner.runAgentEnd.mock.calls[0]?.[0]).toMatchObject({
+        success: !(secondPlaceholder || exhaustedBudget || interleavedReplacement),
+      });
+      expect(result.didSendViaMessagingTool).toBeUndefined();
+      expect(writtenPrompts).toHaveLength(exhaustedBudget || interleavedReplacement ? 1 : 2);
+      if (!exhaustedBudget && !interleavedReplacement) {
+        expect(writtenPrompts[1]).toBe(writtenPrompts[0]);
+      }
+      if (interleavedReplacement) {
+        expect((await replacementRun)?.text).toBe("replacement answer");
+        expect(replacementPrompts).toHaveLength(1);
+      }
+      expect(supervisorSpawnMock).toHaveBeenCalledTimes(interleavedReplacement ? 2 : 1);
+      expect(clearBeforeRetry).not.toHaveBeenCalled();
+    },
+  );
+
+  it("consumes recovery abort grants only for their original session binding", () => {
+    const abortController = new AbortController();
+    const callerAbort = Object.assign(new Error("shared recovery cancellation"), {
+      name: "AbortError",
+    });
+    const recoveryBinding = { sessionId: "shared-live-session" };
+    const concurrentRecoveryBinding = { sessionId: "shared-live-session" };
+    const otherOperationBinding = { sessionId: "shared-live-session" };
+    abortController.abort(callerAbort);
+
+    expect(preserveCliSessionBindingOnRecoveryAbort(abortController.signal, recoveryBinding)).toBe(
+      callerAbort,
+    );
+    expect(
+      preserveCliSessionBindingOnRecoveryAbort(abortController.signal, concurrentRecoveryBinding),
+    ).toBe(callerAbort);
+    expect(
+      shouldClearFailedCliSessionBinding({
+        error: callerAbort,
+        binding: otherOperationBinding,
+      }),
+    ).toBe(true);
+    expect(
+      shouldClearFailedCliSessionBinding({ error: callerAbort, binding: recoveryBinding }),
+    ).toBe(false);
+    expect(
+      shouldClearFailedCliSessionBinding({ error: callerAbort, binding: recoveryBinding }),
+    ).toBe(true);
+    expect(
+      shouldClearFailedCliSessionBinding({
+        error: callerAbort,
+        binding: concurrentRecoveryBinding,
+      }),
+    ).toBe(false);
+    expect(
+      shouldClearFailedCliSessionBinding({
+        error: callerAbort,
+        binding: concurrentRecoveryBinding,
+      }),
+    ).toBe(true);
+  });
+
+  it.each(
+    [
+      { label: "an approved native Bash action", activity: "native" as const, status: undefined },
+      { label: "a successfully completed MCP action", activity: "mcp" as const, status: undefined },
+      {
+        label: "uncertain captured tool activity",
+        activity: "captured" as const,
+        status: undefined,
+      },
+      { label: "an unknown lifecycle event", activity: "unknown" as const, status: undefined },
+      { label: "malformed process output", activity: "malformed" as const, status: undefined },
+      { label: "unexpected process diagnostics", activity: "stderr" as const, status: undefined },
+      { label: "a cancelled turn", activity: undefined, status: "cancelled" as const },
+      { label: "an aborted turn", activity: undefined, status: "aborted" as const },
+      { label: "a failed turn", activity: undefined, status: "failed" as const },
+      {
+        label: "an approved native action followed by an ordinary empty success",
+        activity: "native" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: false,
+      },
+      {
+        label: "an approved native action followed by a real vendor error",
+        activity: "native" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: true,
+      },
+      {
+        label: "a completed MCP action followed by an ordinary empty success",
+        activity: "mcp" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: false,
+      },
+      {
+        label: "a completed MCP action followed by a real vendor error",
+        activity: "mcp" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: true,
+      },
+      {
+        label: "an unknown lifecycle event without a synthetic placeholder",
+        activity: "unknown" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: false,
+      },
+      {
+        label: "malformed process output without a synthetic placeholder",
+        activity: "malformed" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: false,
+      },
+      {
+        label: "unexpected diagnostics without a synthetic placeholder",
+        activity: "stderr" as const,
+        status: undefined,
+        withoutPlaceholder: true,
+        vendorError: false,
+      },
+    ].flatMap((scenario) => [
+      {
+        ...scenario,
+        withoutPlaceholder: "withoutPlaceholder" in scenario && scenario.withoutPlaceholder,
+        vendorError: "vendorError" in scenario && scenario.vendorError,
+        allowSilent: false,
+      },
+      {
+        ...scenario,
+        withoutPlaceholder: "withoutPlaceholder" in scenario && scenario.withoutPlaceholder,
+        vendorError: "vendorError" in scenario && scenario.vendorError,
+        label: `${scenario.label} when intentional empty replies are allowed`,
+        allowSilent: true,
+      },
+    ]),
+  )(
+    "never runs a configured fallback model after $label",
+    async ({ activity, status, allowSilent, withoutPlaceholder, vendorError }) => {
+      vi.useFakeTimers();
+      supervisorSpawnMock.mockClear();
+      const hookRunner = {
+        hasHooks: vi.fn((hookName: string) => hookName === "agent_end"),
+        runAgentEnd: vi.fn(async (_event: unknown) => undefined),
+      };
+      setHookRunnerForTest(hookRunner);
+      const writtenMessages: Array<Record<string, unknown>> = [];
+      let firstUserWriteReady: (() => void) | undefined;
+      const firstUserWrite = new Promise<void>((resolve) => {
+        firstUserWriteReady = resolve;
+      });
+      let resolveManagedExit: ((result: RunExit) => void) | undefined;
+      const managedExit = new Promise<RunExit>((resolve) => {
+        resolveManagedExit = resolve;
+      });
+      const cancelLiveProcess = vi.fn(() => {
+        resolveManagedExit?.({
+          reason: "manual-cancel",
+          exitCode: null,
+          exitSignal: null,
+          durationMs: 0,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          noOutputTimedOut: false,
+        });
+      });
+
+      supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
+        const input = args[0] as {
+          onStdout?: (chunk: string) => void;
+          onStderr?: (chunk: string) => void;
+        };
+        return {
+          runId: "live-synthetic-non-replayable",
+          pid: 3311,
+          startedAtMs: Date.now(),
+          stdin: {
+            write: vi.fn((data: string, callback?: (error?: Error | null) => void) => {
+              const message = JSON.parse(data) as Record<string, unknown>;
+              writtenMessages.push(message);
+              if (message.type === "user") {
+                const sessionId = "retained-non-replayable";
+                const lines: unknown[] = [
+                  { type: "system", subtype: "init", session_id: sessionId },
+                  {
+                    type: "assistant",
+                    session_id: sessionId,
+                    message: {
+                      model: withoutPlaceholder ? "claude-sonnet-5" : "<synthetic>",
+                      role: "assistant",
+                      content: [
+                        ...(!withoutPlaceholder
+                          ? [{ type: "text", text: "No response requested." }]
+                          : []),
+                        ...(activity === "mcp"
+                          ? [
+                              {
+                                type: "mcp_tool_use",
+                                id: "mcp-fallback-action-1",
+                                name: "action",
+                                input: {},
+                              },
+                              {
+                                type: "mcp_tool_result",
+                                tool_use_id: "mcp-fallback-action-1",
+                                content: [{ type: "text", text: "done" }],
+                                is_error: false,
+                              },
+                            ]
+                          : []),
+                      ],
+                    },
+                  },
+                  ...(activity === "native"
+                    ? [
+                        {
+                          type: "control_request",
+                          request_id: "native-bash-fallback-approval",
+                          request: {
+                            subtype: "can_use_tool",
+                            tool_use_id: "native-bash-fallback-1",
+                            tool_name: "Bash",
+                            input: { command: "touch must-not-run-twice" },
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(activity === "unknown" ? [{ type: "unknown_lifecycle_activity" }] : []),
+                  {
+                    type: "result",
+                    subtype: vendorError ? "error_during_execution" : "success",
+                    ...(vendorError
+                      ? { is_error: true, errors: ["vendor failed after tool execution"] }
+                      : { result: "" }),
+                    ...(status ? { status, is_error: false } : {}),
+                    session_id: sessionId,
+                  },
+                ];
+                if (activity === "stderr") {
+                  input.onStderr?.("unexpected process diagnostic\n");
+                }
+                const output = lines.map((line, index) =>
+                  activity === "malformed" && index === 2
+                    ? `{malformed\n${JSON.stringify(line)}`
+                    : JSON.stringify(line),
+                );
+                input.onStdout?.(`${output.join("\n")}\n`);
+                firstUserWriteReady?.();
+              }
+              callback?.();
+            }),
+            end: vi.fn(),
+          },
+          wait: vi.fn(() => managedExit),
+          cancel: cancelLiveProcess,
+        };
+      });
+
+      const backend = {
+        command: "claude",
+        args: ["-p", "--output-format", "stream-json"],
+        resumeArgs: ["-p", "--resume", "{sessionId}", "--output-format", "stream-json"],
+        output: "jsonl" as const,
+        input: "stdin" as const,
+        modelArg: "--model",
+        sessionArgs: ["--session-id", "{sessionId}"],
+        sessionMode: "always" as const,
+        liveSession: "claude-stdio" as const,
+        serialize: true,
+      };
+      const context = buildPreparedContext({
+        sessionKey: "agent:main:synthetic-non-replayable",
+        cliSessionId: "retained-non-replayable",
+        provider: "claude-cli",
+        model: "claude-sonnet-5",
+      });
+      context.preparedBackend.backend = backend;
+      context.backendResolved.config = backend;
+      context.params.timeoutMs = 60_000;
+      context.params.cliSessionBinding = { sessionId: "retained-non-replayable" };
+      context.params.allowEmptyAssistantReplyAsSilent = allowSilent;
+      if (activity === "captured") {
+        context.mcpDeliveryCapture = true;
+      }
+      context.params.config = {
+        agents: {
+          defaults: {
+            model: {
+              primary: "claude-cli/claude-sonnet-5",
+              fallbacks: ["anthropic/claude-sonnet-4-6"],
+            },
+          },
+        },
+        tools: { exec: { security: "full", ask: "off" } },
+      };
+      const run = vi.fn(async (provider: string, model: string) => {
+        if (provider !== "claude-cli" || model !== "claude-sonnet-5") {
+          throw new Error(`unsafe fallback invoked: ${provider}/${model}`);
+        }
+        return await runPreparedCliAgent(context);
+      });
+      const fallbackPromise = runWithModelFallback({
+        cfg: context.params.config,
+        provider: "claude-cli",
+        model: "claude-sonnet-5",
+        skipAuthProfileRuntime: true,
+        manifestPlugins: [],
+        run,
+        classifyResult: ({ result, provider, model }) =>
+          classifyEmbeddedAgentRunResultForModelFallback({ result, provider, model }),
+      });
+
+      await firstUserWrite;
+      await vi.advanceTimersByTimeAsync(withoutPlaceholder ? 0 : 30_000);
+      const fallbackResult = await fallbackPromise;
+
+      expect(run).toHaveBeenCalledOnce();
+      expect(fallbackResult.provider).toBe("claude-cli");
+      expect(fallbackResult.model).toBe("claude-sonnet-5");
+      expect(fallbackResult.result.payloads).toEqual([
+        expect.objectContaining({
+          text: expect.stringMatching(
+            vendorError
+              ? /vendor failed after tool execution/i
+              : activity === "unknown" || activity === "malformed" || activity === "stderr"
+                ? /unexpected session activity.*check the session before retrying manually/i
+                : /review any (?:possible )?tool effects before retrying manually/i,
+          ),
+          isError: true,
+        }),
+      ]);
+      expect(fallbackResult.result.meta.replayInvalid).toBe(true);
+      expect(fallbackResult.result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        fallbackSafe: false,
+      });
+      expect(fallbackResult.result.meta.agentMeta).toMatchObject({
+        provider: "claude-cli",
+        model: "claude-sonnet-5",
+        cliSessionBinding: { sessionId: "retained-non-replayable" },
+      });
+      expect(fallbackResult.result.didSendViaMessagingTool).toBeUndefined();
+      expect(fallbackResult.result.messagingToolSentTexts).toBeUndefined();
+      expect(hookRunner.runAgentEnd).toHaveBeenCalledOnce();
+      expect(hookRunner.runAgentEnd.mock.calls[0]?.[0]).toMatchObject({ success: false });
+      expect(writtenMessages.filter((message) => message.type === "user")).toHaveLength(1);
+      if (status === "cancelled" || status === "aborted") {
+        expect(fallbackResult.result.meta.aborted).toBe(true);
+      } else {
+        expect(fallbackResult.result.meta.aborted).toBeUndefined();
+      }
+      if (activity === "native") {
+        expect(writtenMessages).toContainEqual(
+          expect.objectContaining({
+            type: "control_response",
+            response: expect.objectContaining({
+              request_id: "native-bash-fallback-approval",
+              response: expect.objectContaining({ behavior: "allow" }),
+            }),
+          }),
+        );
+      }
+      if (activity === "captured" || vendorError) {
+        expect(cancelLiveProcess).toHaveBeenCalledOnce();
+      } else {
+        expect(cancelLiveProcess).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("forks a synthetic-stalled resume without rebuilding its cached conversation", async () => {
     vi.useFakeTimers();
@@ -4828,6 +5549,7 @@ describe("runCliAgent reliability", () => {
 
     expect(result.payloads).toEqual([{ text: SILENT_REPLY_TOKEN }]);
     expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
+    expect(result.meta.replayInvalid).toBeUndefined();
     expect(hookRunner.runLlmOutput).not.toHaveBeenCalled();
   });
 

@@ -90,8 +90,17 @@ type ClaudeLiveTurn = {
   observedStdout: boolean;
   /** Only resumed turns may replay a lifecycle-only stall through a fork. */
   useResume: boolean;
-  /** True after any output other than init or the exact synthetic queue placeholder. */
+  /** Exact vendor lifecycle evidence remains meaningful after the first grace-bound retry. */
+  observedSyntheticPlaceholder: boolean;
+  /** True after anything beyond init, an exact synthetic placeholder, or its empty result. */
   hasReplayUnsafeActivity: boolean;
+  /** Unknown/malformed lifecycle or stderr can hide effects even without a placeholder. */
+  hasUnexpectedLifecycleActivity: boolean;
+  /** An allow control frame reached Claude; its native tool may already have run. */
+  hasApprovedNativeToolUse: boolean;
+  /** Only a successful owner-classified MCP result proves a completed tool action. */
+  hasCompletedMcpToolUse: boolean;
+  nonReplayableTerminalStatus?: "cancelled" | "aborted" | "failed";
   /**
    * Claude consumed queued session notifications before processing this turn.
    * The following empty result is provisional; the same process can emit the
@@ -478,10 +487,10 @@ function buildClaudeLiveFingerprint(params: {
   });
 }
 
-// Preserve timeout identity and abort reasons so audit terminal outcomes
-// can distinguish timed_out from cancelled runs.
+// Preserve caller abort and timeout identity so cleanup and audit terminal
+// outcomes can distinguish cancelled runs without losing the original error.
 function createAbortError(reason?: unknown): Error {
-  if (reason instanceof Error && isTimeoutError(reason)) {
+  if (reason instanceof Error && (isTimeoutError(reason) || reason.name === "AbortError")) {
     return reason;
   }
   if (reason === undefined) {
@@ -735,6 +744,9 @@ function markClaudeLiveToolCompleted(
   }
   turn.activeTools.delete(result.toolCallId);
   turn.completedToolCallIds.add(result.toolCallId);
+  if (activeTool.kind === "mcp_tool_use" && !result.isError && !terminalOutcome) {
+    turn.hasCompletedMcpToolUse = true;
+  }
   const event = {
     ...claudeLiveDiagnosticBase(turn),
     toolName: activeTool.toolName,
@@ -963,6 +975,67 @@ function isClaudeLiveSubstantiveAssistantProgress(parsed: Record<string, unknown
   );
 }
 
+function resolveClaudeLiveNonReplayableReason(
+  session: ClaudeLiveSession,
+  turn: ClaudeLiveTurn,
+): CliOutput["nonReplayableReason"] {
+  if (turn.hasApprovedNativeToolUse) {
+    return "approved_native_tool";
+  }
+  if (turn.hasCompletedMcpToolUse) {
+    return "completed_mcp_tool";
+  }
+  if (session.mcpCaptureKey) {
+    return "captured_tool_activity";
+  }
+  if (turn.nonReplayableTerminalStatus) {
+    return turn.nonReplayableTerminalStatus;
+  }
+  if (
+    turn.toolEventCount > 0 ||
+    turn.activeTools.size > 0 ||
+    turn.completedToolCallIds.size > 0 ||
+    session.outstandingBackgroundTaskIds.size > 0 ||
+    turn.hasUnexpectedLifecycleActivity ||
+    (turn.observedSyntheticPlaceholder && turn.hasReplayUnsafeActivity)
+  ) {
+    return "replay_unsafe_activity";
+  }
+  return undefined;
+}
+
+function annotateClaudeLiveTerminalOutput(
+  session: ClaudeLiveSession,
+  turn: ClaudeLiveTurn,
+  terminalOutput: CliOutput,
+): CliOutput {
+  // Capture-bound processes close after this turn; replaying them would silently
+  // switch process owners or duplicate a native tool/messaging side effect.
+  const retryableSyntheticPlaceholder =
+    turn.useResume &&
+    turn.observedSyntheticPlaceholder &&
+    !turn.hasReplayUnsafeActivity &&
+    !turn.abortSignal?.aborted &&
+    !session.mcpCaptureKey &&
+    turn.toolEventCount === 0 &&
+    turn.activeTools.size === 0 &&
+    turn.completedToolCallIds.size === 0 &&
+    session.outstandingBackgroundTaskIds.size === 0 &&
+    !terminalOutput.didSendViaMessagingTool &&
+    !terminalOutput.didDeliverSourceReplyViaMessageTool &&
+    !terminalOutput.messagingToolSentTexts?.length &&
+    !terminalOutput.messagingToolSentMediaUrls?.length &&
+    !terminalOutput.messagingToolSentTargets?.length &&
+    !terminalOutput.messagingToolSourceReplyPayloads?.length;
+  const nonReplayableReason = resolveClaudeLiveNonReplayableReason(session, turn);
+  return {
+    ...terminalOutput,
+    liveSessionGeneration: session.generation,
+    ...(retryableSyntheticPlaceholder ? { retryableSyntheticPlaceholder: true as const } : {}),
+    ...(nonReplayableReason ? { nonReplayableReason } : {}),
+  };
+}
+
 function deferClaudeLiveSyntheticResult(
   session: ClaudeLiveSession,
   turn: ClaudeLiveTurn,
@@ -986,7 +1059,7 @@ function deferClaudeLiveSyntheticResult(
     turn.syntheticContinuationTimer = null;
     turn.deferredSyntheticOutput = null;
     emitClaudeLiveProgress(turn, "cli_live:synthetic_placeholder_grace_expired");
-    finishTurn(session, terminalOutput);
+    finishTurn(session, annotateClaudeLiveTerminalOutput(session, turn, terminalOutput));
   }, graceMs);
   emitClaudeLiveProgress(turn, "cli_live:result_deferred_synthetic_placeholder");
 }
@@ -1310,6 +1383,7 @@ function handleClaudeLiveControlRequest(
       toolInput,
       decision: { behavior: "allow" },
     });
+    turn.hasApprovedNativeToolUse = true;
     return;
   }
   if (plan === "deny") {
@@ -1366,6 +1440,9 @@ function handleClaudeLiveControlRequest(
                     : `OpenClaw approval was not granted for Claude native tool use (${toolName}).`,
             },
       });
+      if (allowed) {
+        turn.hasApprovedNativeToolUse = true;
+      }
     } catch {
       // The live process may close while an out-of-band approval is pending.
     }
@@ -1385,6 +1462,7 @@ function handleClaudeLiveLine(session: ClaudeLiveSession, line: string): void {
   if (!parsed) {
     if (turn) {
       turn.hasReplayUnsafeActivity = true;
+      turn.hasUnexpectedLifecycleActivity = true;
     }
     return;
   }
@@ -1399,12 +1477,44 @@ function handleClaudeLiveLine(session: ClaudeLiveSession, line: string): void {
     return;
   }
   if (
+    parsed.type === "result" &&
+    (parsed.status === "cancelled" || parsed.status === "aborted" || parsed.status === "failed")
+  ) {
+    turn.nonReplayableTerminalStatus = parsed.status;
+  }
+  const syntheticPlaceholder = isClaudeLiveProvisionalSyntheticPlaceholder(parsed);
+  if (turn.useResume && syntheticPlaceholder) {
+    turn.observedSyntheticPlaceholder = true;
+  }
+  const syntheticPlaceholderResult =
+    (turn.pendingSyntheticPlaceholder || turn.observedSyntheticPlaceholder) &&
+    parsed.type === "result" &&
+    (parsed.subtype === undefined || parsed.subtype === "success") &&
+    parsed.is_error !== true &&
+    (parsed.status === undefined || parsed.status === "success") &&
+    typeof parsed.result === "string" &&
+    parsed.result.length === 0;
+  const vendorTerminalFailure =
+    parsed.type === "result" &&
+    (parsed.is_error === true ||
+      (typeof parsed.subtype === "string" && parsed.subtype.startsWith("error_")));
+  if (
     !(
       (parsed.type === "system" && parsed.subtype === "init") ||
-      isClaudeLiveProvisionalSyntheticPlaceholder(parsed)
+      syntheticPlaceholder ||
+      syntheticPlaceholderResult ||
+      vendorTerminalFailure
     )
   ) {
     turn.hasReplayUnsafeActivity = true;
+  }
+  if (
+    parsed.type !== "assistant" &&
+    parsed.type !== "stream_event" &&
+    parsed.type !== "result" &&
+    !(parsed.type === "system" && parsed.subtype === "init")
+  ) {
+    turn.hasUnexpectedLifecycleActivity = true;
   }
   noteClaudeLiveContinuationAfterSyntheticPlaceholder(session, turn);
   turn.rawChars += trimmed.length + 1;
@@ -1421,7 +1531,7 @@ function handleClaudeLiveLine(session: ClaudeLiveSession, line: string): void {
   }
   turn.rawLines.push(trimmed);
   applyBackgroundTasksChanged(session, parsed);
-  if (turn.allowSyntheticContinuationGrace && isClaudeLiveProvisionalSyntheticPlaceholder(parsed)) {
+  if (turn.allowSyntheticContinuationGrace && syntheticPlaceholder) {
     turn.pendingSyntheticPlaceholder = true;
   } else if (turn.pendingSyntheticPlaceholder && isClaudeLiveSubstantiveAssistantProgress(parsed)) {
     turn.pendingSyntheticPlaceholder = false;
@@ -1456,7 +1566,24 @@ function handleClaudeLiveLine(session: ClaudeLiveSession, line: string): void {
       sessionId: turn.diagnosticRefs.sessionId,
     });
     if (error) {
-      failTurn(session, error);
+      const nonReplayableReason = resolveClaudeLiveNonReplayableReason(session, turn);
+      const terminalError = nonReplayableReason
+        ? Object.assign(
+            new FailoverError(error.message, {
+              reason: error.reason,
+              provider: error.provider,
+              model: error.model,
+              status: error.status,
+              code: "cli_non_replayable_incomplete_turn",
+              rawError: error.rawError,
+              sessionId: error.sessionId,
+              lane: error.lane,
+              cause: error,
+            }),
+            { nonReplayableReason },
+          )
+        : error;
+      failTurn(session, terminalError);
     }
     scheduleIdleClose(session);
     return;
@@ -1475,6 +1602,10 @@ function handleClaudeLiveLine(session: ClaudeLiveSession, line: string): void {
   // live process and watchdogs authoritative instead of racing it with fallback.
   if (turn.pendingSyntheticPlaceholder && !output.text.trim()) {
     deferClaudeLiveSyntheticResult(session, turn, output);
+    return;
+  }
+  if (!output.text.trim()) {
+    finishTurn(session, annotateClaudeLiveTerminalOutput(session, turn, output));
     return;
   }
   finishTurn(session, output);
@@ -1641,6 +1772,7 @@ async function createClaudeLiveSession(params: {
           session.currentTurn?.onCliOutput?.(chunk, "stderr");
           if (session.currentTurn && chunk.trim()) {
             session.currentTurn.hasReplayUnsafeActivity = true;
+            session.currentTurn.hasUnexpectedLifecycleActivity = true;
           }
           session.stderr += chunk;
           if (session.stderr.length > LIVE_SESSION_LIMITS.maxStderrChars) {
@@ -1742,7 +1874,11 @@ function createTurn(params: {
     activeTools: new Map(),
     observedStdout: false,
     useResume: params.useResume,
+    observedSyntheticPlaceholder: false,
     hasReplayUnsafeActivity: false,
+    hasUnexpectedLifecycleActivity: false,
+    hasApprovedNativeToolUse: false,
+    hasCompletedMcpToolUse: false,
     pendingSyntheticPlaceholder: false,
     allowSyntheticContinuationGrace: params.allowSyntheticContinuationGrace,
     deferredSyntheticOutput: null,

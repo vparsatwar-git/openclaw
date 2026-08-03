@@ -75,6 +75,21 @@ export type CliOutput = {
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
   messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
+  /** A resumed Claude process consumed a lifecycle placeholder without running this turn. */
+  retryableSyntheticPlaceholder?: true;
+  /** Exact child-process identity; a lifecycle retry may never switch generations. */
+  liveSessionGeneration?: string;
+  /** Owner-proven activity makes an empty Claude turn unsafe to execute on another model. */
+  nonReplayableReason?:
+    | "approved_native_tool"
+    | "completed_mcp_tool"
+    | "captured_tool_activity"
+    | "replay_unsafe_activity"
+    | "synthetic_placeholder"
+    | "live_session_changed"
+    | "cancelled"
+    | "aborted"
+    | "failed";
   yielded?: true;
 };
 
@@ -423,7 +438,8 @@ function collectExplicitCliErrorText(parsed: Record<string, unknown>): string {
     const text =
       collectCliText(parsed.result) ||
       collectCliText(parsed.message) ||
-      collectCliText(parsed.content);
+      collectCliText(parsed.content) ||
+      readClaudeResultErrorText(parsed);
     if (text) {
       return unwrapCliErrorText(text);
     }
@@ -489,7 +505,7 @@ function readClaudeMaxTurnsFailure(
   return { reason: "max_turns" };
 }
 
-function readClaudeMaxTurnsErrorText(parsed: Record<string, unknown>): string | undefined {
+function readClaudeResultErrorText(parsed: Record<string, unknown>): string | undefined {
   if (!Array.isArray(parsed.errors)) {
     return undefined;
   }
@@ -507,7 +523,7 @@ function resolveCliTerminalErrorText(
 ): string {
   const explicitErrorText = collectExplicitCliErrorText(parsed);
   return (
-    ((terminalFailure ? readClaudeMaxTurnsErrorText(parsed) : undefined) ?? explicitErrorText) ||
+    ((terminalFailure ? readClaudeResultErrorText(parsed) : undefined) ?? explicitErrorText) ||
     (terminalFailure ? "Reached maximum number of turns." : "")
   );
 }
