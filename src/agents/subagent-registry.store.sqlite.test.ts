@@ -8,6 +8,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
+  repairOpenClawStateDatabaseSchema,
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -94,6 +95,7 @@ describe("subagent registry sqlite store", () => {
         requesterTurnRunId: "run-requester",
         requesterTurnYielded: true,
         retireAfterRequesterTurn: true,
+        expectedRequesterLifecycleRevision: "revision-1",
         endedReason: "subagent-error",
         execution: {
           status: "terminal",
@@ -113,17 +115,33 @@ describe("subagent registry sqlite store", () => {
           afterRequesterYield: true,
           rearmGeneration: 3,
           lastError: "provider timeout",
+          lifecycleMismatch: "requester_replaced",
           retireAfterSettle: true,
         },
       });
 
       saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
 
+      const { db } = openOpenClawStateDatabase();
+      const { rows } = executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<SubagentRegistryDatabase>(db)
+          .selectFrom("subagent_runs")
+          .select([
+            "expected_requester_lifecycle_revision",
+            "requester_settle_wake_lifecycle_mismatch",
+          ])
+          .where("run_id", "=", run.runId),
+      );
+      expect(rows[0]?.expected_requester_lifecycle_revision).toBe("revision-1");
+      expect(rows[0]?.requester_settle_wake_lifecycle_mismatch).toBe("requester_replaced");
+
       const restored = loadSubagentRegistryFromSqlite();
       expect(restored.get(run.runId)).toMatchObject({
         runId: run.runId,
         childSessionKey: run.childSessionKey,
         requesterSessionKey: run.requesterSessionKey,
+        expectedRequesterLifecycleRevision: "revision-1",
         task: run.task,
         requesterTurnRunId: "run-requester",
         requesterTurnYielded: true,
@@ -221,10 +239,12 @@ describe("subagent registry sqlite store", () => {
   it("keeps the complete payload authoritative over stale derived state columns", async () => {
     await withTempStateEnv(async () => {
       const run = createRun({
+        expectedRequesterLifecycleRevision: "revision-1",
         requesterSettleWake: {
           status: "dispatching",
           attemptCount: 2,
           batchRunIds: ["run-one"],
+          lifecycleMismatch: "requester_replaced",
         },
       });
       saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
@@ -240,6 +260,8 @@ describe("subagent registry sqlite store", () => {
             pending_final_delivery_last_error: "stale typed delivery",
             requester_settle_wake_status: "pending",
             requester_settle_wake_attempt_count: 99,
+            requester_settle_wake_lifecycle_mismatch: "requester_missing",
+            expected_requester_lifecycle_revision: "stale-revision",
             outcome_json: JSON.stringify({ status: "timeout" }),
           })
           .where("run_id", "=", run.runId),
@@ -251,10 +273,60 @@ describe("subagent registry sqlite store", () => {
       expect(restored?.completion?.resultText).toBe("done");
       expect(restored?.delivery).toMatchObject({ status: "pending", lastError: "retry later" });
       expect(restored?.requesterSettleWake).toEqual(run.requesterSettleWake);
+      expect(restored?.expectedRequesterLifecycleRevision).toBe("revision-1");
       expect(restored?.execution.outcome?.status).toBe("ok");
       const sessionListRun = loadSubagentSessionListRunsFromSqlite().get(run.runId);
       expect(sessionListRun?.execution.outcome?.status).toBe("ok");
       expect(sessionListRun?.delivery?.status).toBe("pending");
+    });
+  });
+
+  it("repairs pre-upgrade databases and reads legacy rows without lifecycle columns", async () => {
+    await withTempStateEnv(async () => {
+      const legacy = createRun();
+      saveSubagentRegistryToSqlite(new Map([[legacy.runId, legacy]]));
+
+      // Simulate a database created before the lifecycle fence shipped: drop
+      // the two new columns, then run the doctor repair that restores them.
+      const { db } = openOpenClawStateDatabase();
+      db.exec("ALTER TABLE subagent_runs DROP COLUMN expected_requester_lifecycle_revision;");
+      db.exec("ALTER TABLE subagent_runs DROP COLUMN requester_settle_wake_lifecycle_mismatch;");
+      closeOpenClawStateDatabaseForTest();
+
+      repairOpenClawStateDatabaseSchema();
+      const repaired = openOpenClawStateDatabase();
+      const columns = repaired.db
+        .prepare("PRAGMA table_info(subagent_runs)")
+        .all()
+        .map((row) => (row as { name: string }).name);
+      expect(columns).toContain("expected_requester_lifecycle_revision");
+      expect(columns).toContain("requester_settle_wake_lifecycle_mismatch");
+
+      // The pre-upgrade row keeps its legacy shape: no captured revision.
+      const restored = loadSubagentRegistryFromSqlite().get(legacy.runId);
+      expect(restored?.expectedRequesterLifecycleRevision).toBeUndefined();
+      expect(restored?.requesterSettleWake?.lifecycleMismatch).toBeUndefined();
+
+      // New rows written after the upgrade round-trip the lifecycle fields.
+      const current = createRun({
+        runId: "run-current",
+        childSessionKey: "agent:main:subagent:current",
+        expectedRequesterLifecycleRevision: "revision-1",
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 1,
+          lifecycleMismatch: "requester_replaced",
+        },
+      });
+      saveSubagentRegistryToSqlite(new Map([[current.runId, current]]));
+      expect(loadSubagentRegistryFromSqlite().get(current.runId)).toMatchObject({
+        expectedRequesterLifecycleRevision: "revision-1",
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 1,
+          lifecycleMismatch: "requester_replaced",
+        },
+      });
     });
   });
 
