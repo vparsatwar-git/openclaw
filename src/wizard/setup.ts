@@ -527,6 +527,7 @@ async function runSetupWizardOnce(
   if (!keepExistingModelConfig || hasExplicitAuthSetup) {
     stagedModelAuth = await runSetupModelAuthStep({
       config: nextConfig,
+      preserveExistingModelSelection: keepExistingModelConfig,
       opts,
       prompter,
       runtime,
