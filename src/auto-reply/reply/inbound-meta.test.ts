@@ -1213,6 +1213,153 @@ describe("buildInboundUserContextPrefix", () => {
     expect(text).not.toContain("2025");
   });
 
+  it("projects stable conversation message boundaries for resumed CLI deltas", () => {
+    const projection: Parameters<typeof buildInboundUserContextPrefix>[3] = {};
+    const text = buildInboundUserContextPrefix(
+      createChatWindowContext({
+        chatType: "group",
+        label: "Conversation context",
+        context: { MessageSid: "3" },
+        payload: {
+          order: "chronological",
+          relation: "selected_for_current_message",
+          messages: [
+            {
+              message_id: "telegram:1",
+              sender: "Pat",
+              body: "old voice transcript",
+              media_type: "audio/ogg",
+              media_path: "media://inbound/voice-1.ogg",
+            },
+            {
+              message_id: "telegram:2",
+              sender: "Lee",
+              body: "reply target",
+              is_reply_target: true,
+            },
+          ],
+        },
+      }),
+      undefined,
+      undefined,
+      projection,
+    );
+
+    expect(projection.conversationContext).toMatchObject({
+      messages: [
+        {
+          key: "telegram:1",
+          text: expect.stringContaining("media://inbound/voice-1.ogg"),
+        },
+        {
+          key: "telegram:2",
+          text: expect.stringContaining("reply target"),
+          retainOnResume: true,
+        },
+      ],
+    });
+    expect(text).toContain(projection.conversationContext?.header);
+  });
+
+  it("scopes projected conversation keys by conversation so cross-chat message ids never collide", () => {
+    // Telegram message_id is chat-local (extensions/telegram/src/bot-message-context.session.ts
+    // builds it from the bare Bot API message_id). A shared reusable native CLI session can serve
+    // more than one chat/topic, and the CLI resume watermark (src/agents/cli-runner/prepare.ts)
+    // persists projection keys across turns regardless of which chat produced them. Without a
+    // conversation-scoped key, chat B's message #10 collides with an already-delivered chat A
+    // message #10 and gets silently filtered out of chat B's prompt.
+    const chatAProjection: Parameters<typeof buildInboundUserContextPrefix>[3] = {};
+    buildInboundUserContextPrefix(
+      createChatWindowContext({
+        chatType: "group",
+        label: "Conversation context",
+        payload: {
+          order: "chronological",
+          relation: "selected_for_current_message",
+          messages: [
+            {
+              message_id: "10",
+              conversation_scope: "telegram:default:group:-1001",
+              sender: "Pat",
+              body: "chat A message ten",
+            },
+          ],
+        },
+      }),
+      undefined,
+      undefined,
+      chatAProjection,
+    );
+
+    const chatBProjection: Parameters<typeof buildInboundUserContextPrefix>[3] = {};
+    buildInboundUserContextPrefix(
+      createChatWindowContext({
+        chatType: "group",
+        label: "Conversation context",
+        payload: {
+          order: "chronological",
+          relation: "selected_for_current_message",
+          messages: [
+            {
+              message_id: "10",
+              conversation_scope: "telegram:default:group:-2002",
+              sender: "Lee",
+              body: "chat B message ten",
+            },
+          ],
+        },
+      }),
+      undefined,
+      undefined,
+      chatBProjection,
+    );
+
+    const chatAKey = chatAProjection.conversationContext?.messages[0]?.key;
+    const chatBKey = chatBProjection.conversationContext?.messages[0]?.key;
+    expect(chatAKey).toBeDefined();
+    expect(chatBKey).toBeDefined();
+    expect(chatAKey).not.toBe(chatBKey);
+  });
+
+  it("falls back to the bare message id when no conversation scope is supplied", () => {
+    const projection: Parameters<typeof buildInboundUserContextPrefix>[3] = {};
+    buildInboundUserContextPrefix(
+      createChatWindowContext({
+        chatType: "group",
+        label: "Conversation context",
+        payload: {
+          order: "chronological",
+          relation: "selected_for_current_message",
+          messages: [{ message_id: "42", sender: "Pat", body: "unscoped" }],
+        },
+      }),
+      undefined,
+      undefined,
+      projection,
+    );
+
+    expect(projection.conversationContext?.messages[0]?.key).toBe("42");
+  });
+
+  it("refreshes goal context inside the resumed conversation projection", () => {
+    const oldGoal = "Active goal: old";
+    const context = {
+      text: `Conversation context:\n#1 Pat: hi\n\n${oldGoal}`,
+      conversationContext: {
+        beforeText: "",
+        header: "Conversation context:",
+        messages: [{ key: "1", text: "#1 Pat: hi" }],
+        afterText: oldGoal,
+      },
+      injectedGoalContexts: [oldGoal],
+    };
+
+    const refreshed = refreshActiveGoalContext(context, createGoalSessionEntry("complete"));
+
+    expect(refreshed?.conversationContext?.afterText).not.toContain(oldGoal);
+    expect(refreshed?.conversationContext?.afterText).toBe("");
+  });
+
   it("canonicalizes untrusted chat-window media paths before transcript rendering", () => {
     const text = buildInboundUserContextPrefix(
       createChatWindowContext({

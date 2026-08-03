@@ -8,6 +8,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGroupChatContext, buildGroupIntro } from "../../auto-reply/reply/groups.js";
+import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import type { TemplateContext } from "../../auto-reply/templating.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerContextEngineForOwner } from "../../context-engine/registry.js";
@@ -1797,6 +1799,232 @@ describe("prepareCliRunContext", () => {
     expect(context.params.prompt).toBe("Current event:\nBob: yes\n\n[OpenClaw room event]");
     expect(context.openClawHistoryPrompt).toContain("Room context:\nAlice: lunch?");
     expect(context.openClawHistoryPrompt).toContain("Current event:\nBob: yes");
+  });
+
+  it("keeps a chat-window message that first appears before the accepted watermark", async () => {
+    // Window membership is not append-only: mergeMessages reserves slots for pinned
+    // reply targets, so a turn that pins one drops an older recent message that the
+    // next turn (with nothing pinned) brings back below the watermark. Positional
+    // trimming would drop it permanently even though it was never delivered.
+    const neverSent = "Pat: squeezed out of the previous window";
+    const watermarkMessage = "Lee: already delivered";
+    const latestMessage = "Pat: latest group message";
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:test",
+      agentId: "main",
+      trigger: "user",
+      prompt: "latest ask",
+      currentInboundContext: {
+        text: [
+          "Conversation context:",
+          neverSent,
+          watermarkMessage,
+          latestMessage,
+          "Current message:",
+        ].join("\n"),
+        conversationContext: {
+          beforeText: "",
+          header: "Conversation context:",
+          messages: [
+            { key: "telegram:11", text: neverSent },
+            { key: "telegram:12", text: watermarkMessage },
+            { key: "telegram:13", text: latestMessage },
+          ],
+          afterText: "Current message:",
+        },
+      },
+      cliSessionBinding: {
+        sessionId: "cli-session",
+        inboundContextWatermark: {
+          version: 1,
+          localSessionId: "session-test",
+          deliveredMessageKeys: ["telegram:10", "telegram:12"],
+        },
+      },
+    });
+
+    expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
+    expect(context.params.prompt).not.toContain(watermarkMessage);
+    expect(context.params.prompt).toContain(neverSent);
+    expect(context.params.prompt).toContain(latestMessage);
+  });
+
+  it("sends only chat-window messages after the accepted CLI session watermark", async () => {
+    const oldVoice = "Pat: old voice transcript [audio telegram:file/old-voice]";
+    const oldReplyTarget = "Lee: explicitly replied-to older turn";
+    const latestMessage = "Pat: latest group message";
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:test",
+      agentId: "main",
+      trigger: "user",
+      prompt: "latest ask",
+      currentInboundContext: {
+        text: [
+          "Conversation info:",
+          "Conversation context:",
+          oldVoice,
+          oldReplyTarget,
+          latestMessage,
+          "Current message:",
+        ].join("\n"),
+        conversationContext: {
+          beforeText: "Conversation info:",
+          header: "Conversation context:",
+          messages: [
+            { key: "telegram:10", text: oldVoice },
+            { key: "telegram:11", text: oldReplyTarget, retainOnResume: true },
+            { key: "telegram:12", text: latestMessage },
+          ],
+          afterText: "Current message:",
+        },
+      },
+      cliSessionBinding: {
+        sessionId: "cli-session",
+        inboundContextWatermark: {
+          version: 1,
+          localSessionId: "session-test",
+          deliveredMessageKeys: ["telegram:10"],
+        },
+      },
+    });
+
+    expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
+    expect(context.params.prompt).not.toContain(oldVoice);
+    expect(context.params.prompt).not.toContain("telegram:file/old-voice");
+    expect(context.params.prompt).toContain(oldReplyTarget);
+    expect(context.params.prompt).toContain(latestMessage);
+    expect(context.inboundContextWatermark).toEqual({
+      version: 1,
+      localSessionId: "session-test",
+      deliveredMessageKeys: ["telegram:10", "telegram:11", "telegram:12"],
+    });
+  });
+
+  it.each([
+    {
+      name: "a different local session owner",
+      watermark: {
+        version: 1 as const,
+        localSessionId: "previous-local-session",
+        deliveredMessageKeys: ["telegram:10"],
+      },
+    },
+    {
+      name: "a delivered set that covers none of the current projection",
+      watermark: {
+        version: 1 as const,
+        localSessionId: "session-test",
+        deliveredMessageKeys: ["telegram:missing"],
+      },
+    },
+  ])("keeps the full conversation context for $name", async ({ watermark }) => {
+    const oldContext = "Pat: context that must not be lost";
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:test",
+      agentId: "main",
+      trigger: "user",
+      prompt: "latest ask",
+      currentInboundContext: {
+        text: `Conversation context:\n${oldContext}`,
+        conversationContext: {
+          beforeText: "",
+          header: "Conversation context:",
+          messages: [{ key: "telegram:10", text: oldContext }],
+          afterText: "",
+        },
+      },
+      cliSessionBinding: {
+        sessionId: "cli-session",
+        inboundContextWatermark: watermark,
+      },
+    });
+
+    expect(context.params.prompt).toContain(oldContext);
+    expect(context.inboundContextWatermark).toEqual({
+      version: 1,
+      localSessionId: "session-test",
+      deliveredMessageKeys: ["telegram:10"],
+    });
+  });
+
+  it("does not let one conversation's delivered watermark suppress another conversation's identical message id", async () => {
+    // Compositional regression spanning the real producer (buildInboundUserContextPrefix
+    // in src/auto-reply/reply/inbound-meta.ts) and the real consumer (the resume filter
+    // above). Telegram message_id is chat-local, so two different chats/topics sharing a
+    // reusable native CLI session can legitimately deliver a message with the same raw
+    // numeric id. Each chat's producer attaches a distinct conversation_scope, and the
+    // consumer must fold that into the delivered-key set rather than trusting the bare
+    // id, or chat B's message would look "already delivered" once chat A's is recorded.
+    const buildScopedProjection = (conversationScope: string, body: string) => {
+      const target: Parameters<typeof buildInboundUserContextPrefix>[3] = {};
+      buildInboundUserContextPrefix(
+        {
+          ChatType: "group",
+          ChannelStructuredContext: [
+            {
+              label: "Conversation context",
+              source: "telegram",
+              type: "chat_window",
+              payload: {
+                order: "chronological",
+                relation: "selected_for_current_message",
+                messages: [
+                  {
+                    message_id: "10",
+                    conversation_scope: conversationScope,
+                    sender: "Pat",
+                    body,
+                  },
+                ],
+              },
+            },
+          ],
+        } as TemplateContext,
+        undefined,
+        undefined,
+        target,
+      );
+      return expectDefined(target.conversationContext, "projected conversation context");
+    };
+
+    const chatAProjection = buildScopedProjection(
+      "telegram:default:group:-1001111111111",
+      "chat A message ten",
+    );
+    const chatBProjection = buildScopedProjection(
+      "telegram:default:group:-1002222222222",
+      "chat B message ten",
+    );
+    expect(chatAProjection.messages[0]?.key).not.toBe(chatBProjection.messages[0]?.key);
+
+    const chatATurn = await fixture.prepare({
+      sessionKey: "agent:main:test",
+      agentId: "main",
+      trigger: "user",
+      prompt: "chat A turn",
+      currentInboundContext: {
+        text: "chat A message ten",
+        conversationContext: chatAProjection,
+      },
+      cliSessionBinding: { sessionId: "cli-session" },
+    });
+
+    const chatBTurn = await fixture.prepare({
+      sessionKey: "agent:main:test",
+      agentId: "main",
+      trigger: "user",
+      prompt: "chat B turn",
+      currentInboundContext: {
+        text: "chat B message ten",
+        conversationContext: chatBProjection,
+      },
+      cliSessionBinding: {
+        sessionId: "cli-session",
+        inboundContextWatermark: chatATurn.inboundContextWatermark,
+      },
+    });
+
+    expect(chatBTurn.params.prompt).toContain("chat B message ten");
   });
 
   it("marks inter-session prompts after CLI prompt-build hook context is applied", async () => {
