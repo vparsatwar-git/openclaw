@@ -494,7 +494,11 @@ describe("sqlite WAL maintenance", () => {
     }
   });
 
-  it("keeps WAL enabled for non-remote macFUSE mounts", () => {
+  it("keeps WAL enabled but never memory-maps non-remote macFUSE mounts", () => {
+    // A non-SSHFS MacFUSE/OSXFUSE report is not the network-coordination
+    // hazard SSHFS is, so WAL stays enabled. But it is still a FUSE
+    // passthrough that can front an arbitrary, possibly network-backed,
+    // filesystem, so it must never be treated as verified-local for mmap.
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sqlite-macfuse-"));
     try {
       const db = createMockDb();
@@ -513,6 +517,35 @@ describe("sqlite WAL maintenance", () => {
       });
 
       expect(db["exec"]).toHaveBeenNthCalledWith(1, "PRAGMA journal_mode = WAL;");
+      const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+      expect(sql.some((statement) => statement.startsWith("PRAGMA mmap_size"))).toBe(false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps WAL enabled but never memory-maps generic FUSE mounts", () => {
+    // A non-SSHFS fuse.* mount (e.g. fuse.rclone) is not specifically named
+    // like macFUSE/OSXFUSE, but it is the same passthrough hazard: it can
+    // front an arbitrary, possibly network-backed filesystem, so it must
+    // never be treated as verified-local for mmap.
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sqlite-fuse-generic-"));
+    try {
+      const db = createMockDb();
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
+      vi.spyOn(fs, "readFileSync").mockReturnValue(
+        `42 12 0:41 / ${tempDir} rw,relatime - fuse.rclone rclone:remote rw\n`,
+      );
+
+      configureSqliteWalMaintenance(db, {
+        checkpointIntervalMs: 0,
+        databasePath: path.join(tempDir, "openclaw.sqlite"),
+      });
+
+      expect(db["exec"]).toHaveBeenNthCalledWith(1, "PRAGMA journal_mode = WAL;");
+      const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+      expect(sql.some((statement) => statement.startsWith("PRAGMA mmap_size"))).toBe(false);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -548,7 +581,8 @@ describe("sqlite WAL maintenance", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
 
     const maintenance = configureSqliteWalMaintenance(db, { checkpointIntervalMs: 100 });
-    // journal_mode=WAL, wal_autocheckpoint, journal_size_limit.
+    // journal_mode=WAL, wal_autocheckpoint, journal_size_limit. No databasePath
+    // is supplied, so mmap_size is not issued (the filesystem was never verified).
     expect(db["exec"]).toHaveBeenCalledTimes(3);
 
     vi.advanceTimersByTime(100);
@@ -769,6 +803,121 @@ describe("sqlite WAL maintenance", () => {
       expect(db["exec"]).toHaveBeenNthCalledWith(1, "PRAGMA busy_timeout = 5000;");
       expect(db["prepare"]).toHaveBeenCalledWith("PRAGMA journal_mode = DELETE;");
       expect(db["exec"]).toHaveBeenNthCalledWith(2, "PRAGMA synchronous = NORMAL;");
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enables memory-mapped reads on the local-filesystem WAL path", () => {
+    const tempDir = tempDirs.make("openclaw-sqlite-mmap-local-");
+    const db = createMockDb();
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+
+    configureSqliteWalMaintenance(db, {
+      checkpointIntervalMs: 0,
+      databasePath: path.join(tempDir, "openclaw.sqlite"),
+    });
+
+    const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+    expect(sql).toContain("PRAGMA mmap_size = 67108864;");
+    // Strictly after the journal-mode sequence: reordering that is what the
+    // surrounding lock-retry logic exists to prevent.
+    expect(sql.indexOf("PRAGMA mmap_size = 67108864;")).toBeGreaterThan(
+      sql.indexOf("PRAGMA journal_mode = WAL;"),
+    );
+  });
+
+  it("never memory-maps a verified local Windows drive", () => {
+    // SQLite cannot truncate a memory-mapped database file on Windows, which
+    // conflicts with the incremental auto_vacuum/incremental_vacuum
+    // maintenance this helper runs. A verified local drive still reaches the
+    // WAL branch (see "does not treat namespaced Windows local drives as UNC
+    // paths" above), but must not reach the mmap pragma.
+    const db = createMockDb();
+    const databasePath = String.raw`\\?\C:\state\openclaw.sqlite`;
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.spyOn(fs.realpathSync, "native").mockReturnValue(databasePath);
+
+    configureSqliteWalMaintenance(db, {
+      checkpointIntervalMs: 0,
+      databasePath,
+    });
+
+    const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+    expect(sql).toContain("PRAGMA journal_mode = WAL;");
+    expect(sql.some((statement) => statement.startsWith("PRAGMA mmap_size"))).toBe(false);
+  });
+
+  it("never memory-maps a database when no path was supplied to verify the filesystem", () => {
+    // A caller that omits databasePath never had its filesystem checked against
+    // the NFS/SMB/CIFS/SMB2 rollback boundary above. Treating that as "local" for
+    // mmap would let an unverified network-backed connection reach the pragma
+    // that produced the #60349 SIGBUS crashes.
+    const db = createMockDb();
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+
+    configureSqliteWalMaintenance(db, { checkpointIntervalMs: 0 });
+
+    const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+    expect(sql.some((statement) => statement.startsWith("PRAGMA mmap_size"))).toBe(false);
+  });
+
+  it("never memory-maps a supplied path whose filesystem cannot be classified", () => {
+    // A supplied databasePath that resolvePathJournalPolicy could not match to
+    // any mount entry still uses WAL (compatibility default), but that is not
+    // proof of a local filesystem - the mount table simply had no entry to
+    // check against. Treating "no match" as "local" would enable mmap on a
+    // filesystem that was never actually verified.
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sqlite-mmap-unclassified-"));
+    try {
+      const db = createMockDb();
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      vi.spyOn(fs, "statfsSync").mockImplementation(() => {
+        throw new Error("statfs unavailable");
+      });
+      vi.spyOn(fs, "readFileSync").mockImplementation(() => {
+        throw new Error("no proc mountinfo");
+      });
+      vi.spyOn(childProcess, "execFileSync").mockReturnValue(Buffer.from(""));
+
+      configureSqliteWalMaintenance(db, {
+        checkpointIntervalMs: 0,
+        databasePath: path.join(tempDir, "openclaw.sqlite"),
+      });
+
+      expect(db["exec"]).toHaveBeenNthCalledWith(1, "PRAGMA journal_mode = WAL;");
+      const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+      expect(sql.some((statement) => statement.startsWith("PRAGMA mmap_size"))).toBe(false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["NFS", 0x6969],
+    ["SMB", 0x517b],
+    ["CIFS", 0xff534d42],
+    ["SMB2", 0xfe534d42],
+  ])("never memory-maps a database on a %s volume", (_label, fsType) => {
+    // mmap over a network filesystem is what produced the SIGBUS crashes in
+    // #60349: an I/O error on a mapped page raises a signal SQLite cannot
+    // catch. These volumes take the rollback branch and must never reach the
+    // mmap pragma.
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sqlite-mmap-net-"));
+    try {
+      const db = createMockDb();
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(fsType));
+
+      configureSqliteConnectionPragmas(db, {
+        busyTimeoutMs: 5000,
+        checkpointIntervalMs: 0,
+        databasePath: path.join(tempDir, "openclaw.sqlite"),
+        synchronous: "NORMAL",
+      });
+
+      const sql = vi.mocked(db["exec"]).mock.calls.map(([statement]) => statement);
+      expect(sql.some((statement) => statement.startsWith("PRAGMA mmap_size"))).toBe(false);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

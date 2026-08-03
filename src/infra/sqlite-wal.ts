@@ -17,6 +17,20 @@ const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 // 512 pages (~2MB at 4KB pages) per periodic pass keeps page release strictly
 // bounded so maintenance can never behave like a blocking full VACUUM.
 const INCREMENTAL_VACUUM_MAX_PAGES_PER_PASS = 512;
+// Memory-mapped reads are enabled only on the WAL path below, i.e. only for
+// databases on local filesystems. Network-backed databases take the rollback
+// branch and never reach it: mmap over NFS/SMB is what produced the SIGBUS
+// crashes behind #60349, and an I/O error on a mapped page raises a signal
+// SQLite cannot catch.
+//
+// 64 MiB is a deliberate bound rather than a generous one. mmap_size is a
+// ceiling, not an allocation - SQLite maps only the pages it touches - so
+// resident memory tracks the working set and is identical at 64, 128 and
+// 256 MiB. The ceiling only binds for databases larger than itself, so
+// keeping it low bounds per-connection mapping across the
+// OPENCLAW_AGENT_DB_OPEN_HANDLE_CAP handles without costing throughput:
+// measured read latency is the same at 64 MiB as at 256 MiB.
+const DEFAULT_SQLITE_MMAP_SIZE_BYTES = 64 * 1024 * 1024;
 const LINUX_NFS_SUPER_MAGIC = 0x6969;
 const LINUX_SMB_SUPER_MAGIC = 0x517b;
 const LINUX_CIFS_SUPER_MAGIC = 0xff534d42;
@@ -33,7 +47,21 @@ type IntervalHandle = ReturnType<typeof setInterval> & {
 };
 
 type SqliteWalCheckpointMode = "PASSIVE" | "FULL" | "RESTART" | "TRUNCATE";
-type SqliteFilesystemJournalPolicy = "rollback" | "unsupported" | "wal";
+// "wal" means the filesystem was positively classified as safe for mmap
+// (a matched mount entry or statfs type that is not NFS/SMB/CIFS/SMB2).
+// "wal-unverified" means WAL is still fine to use, but classification was
+// inconclusive (no matching mount entry, no resolvable parent, etc.) - it
+// must never be treated as a positive local result for mmap purposes.
+// "wal-mmap-ineligible" means WAL is still fine (a non-SSHFS MacFUSE/OSXFUSE
+// mount is not the network-coordination hazard SSHFS is), but the mount is a
+// FUSE passthrough that can sit in front of an arbitrary, possibly
+// network-backed, filesystem, so it must never reach the mmap pragma either.
+type SqliteFilesystemJournalPolicy =
+  | "rollback"
+  | "unsupported"
+  | "wal"
+  | "wal-unverified"
+  | "wal-mmap-ineligible";
 type MountEntry = { mountPoint: string; fsType: string; source?: string };
 
 export type SqliteWalMaintenance = {
@@ -235,8 +263,17 @@ function resolveMountTypeJournalPolicy(entry: MountEntry): SqliteFilesystemJourn
   if (normalized === "fuse.sshfs") {
     return "unsupported";
   }
-  if ((normalized === "macfuse" || normalized === "osxfuse") && isSshfsMountSource(entry.source)) {
-    return "unsupported";
+  if (normalized === "macfuse" || normalized === "osxfuse") {
+    // SSHFS reported under these names is refused above via source sniffing.
+    // A non-SSHFS report is still just a FUSE passthrough: it can front an
+    // arbitrary backing store, so WAL is safe but mmap eligibility is not.
+    return isSshfsMountSource(entry.source) ? "unsupported" : "wal-mmap-ineligible";
+  }
+  if (normalized === "fuse" || normalized.startsWith("fuse.")) {
+    // Any other FUSE type (e.g. fuse.rclone) is the same passthrough hazard
+    // as macFUSE/OSXFUSE above: it can front an arbitrary, possibly
+    // network-backed store that this classifier cannot positively verify.
+    return "wal-mmap-ineligible";
   }
   return "wal";
 }
@@ -248,7 +285,7 @@ function resolveMountEntryJournalPolicy(
   const mountEntry = mountEntries
     .filter((entry) => isPathWithinMount(targetPath, entry.mountPoint))
     .toSorted((a, b) => b.mountPoint.length - a.mountPoint.length)[0];
-  return mountEntry ? resolveMountTypeJournalPolicy(mountEntry) : "wal";
+  return mountEntry ? resolveMountTypeJournalPolicy(mountEntry) : "wal-unverified";
 }
 
 function combineMountEntryJournalPolicies(
@@ -264,7 +301,20 @@ function combineMountEntryJournalPolicies(
   if (policies.has("unsupported")) {
     return "unsupported";
   }
-  return policies.has("rollback") ? "rollback" : "wal";
+  if (policies.has("rollback")) {
+    return "rollback";
+  }
+  // A FUSE passthrough identified via either path representation is enough to
+  // distrust mmap eligibility, even if the other representation resolved to a
+  // plain "wal" - both describe the same mount, so the more conservative
+  // result wins rather than the more permissive one.
+  if (policies.has("wal-mmap-ineligible")) {
+    return "wal-mmap-ineligible";
+  }
+  // Prefer a positive match from either path representation over an
+  // unverified default: the original and canonical paths describe the same
+  // mount, so one matching is enough to trust it.
+  return policies.has("wal") ? "wal" : "wal-unverified";
 }
 
 function isWindowsUncPath(targetPath: string): boolean {
@@ -298,7 +348,7 @@ function resolvePathJournalPolicy(targetPath: string): SqliteFilesystemJournalPo
   }
   const checkedPaths = findExistingVolumePaths(targetPath);
   if (!checkedPaths) {
-    return "wal";
+    return "wal-unverified";
   }
   const mountLookupPaths = [checkedPaths.originalPath, checkedPaths.canonicalPath];
   if (typeof fs.statfsSync !== "function") {
@@ -452,7 +502,17 @@ export function configureSqliteWalMaintenance(
   const periodicCheckpointMode = options.checkpointMode ?? "PASSIVE";
   const journalPolicy = options.databasePath
     ? resolvePathJournalPolicy(options.databasePath)
-    : "wal";
+    : "wal-unverified";
+  // Only a positively classified local filesystem ("wal") is safe for mmap.
+  // "wal-unverified" also runs WAL journaling, but classification could not
+  // rule out a network mount, so it must not reach the mmap pragma below.
+  // "wal-mmap-ineligible" (non-SSHFS MacFUSE/OSXFUSE) runs WAL too, but a FUSE
+  // passthrough can front an arbitrary backing store, so it is excluded the
+  // same way.
+  // Windows is excluded even on a verified local drive: SQLite cannot
+  // truncate a memory-mapped database file there, which conflicts with the
+  // incremental auto_vacuum this helper enables and periodically runs below.
+  const hasVerifiedLocalPath = journalPolicy === "wal" && process.platform !== "win32";
   if (journalPolicy === "unsupported") {
     refuseUnsupportedFilesystem(options);
   }
@@ -472,6 +532,17 @@ export function configureSqliteWalMaintenance(
   enableMacosCheckpointFullfsync(db);
   db.exec(`PRAGMA wal_autocheckpoint = ${autoCheckpointPages};`);
   db.exec(`PRAGMA journal_size_limit = ${DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES};`);
+  if (hasVerifiedLocalPath) {
+    // journalPolicy === "wal" means resolvePathJournalPolicy positively matched
+    // a mount entry or statfs type that is not NFS/SMB/CIFS/SMB2 - the rollback
+    // and WAL-refused branches above already returned for those. node:sqlite is
+    // synchronous, so each page the OS must serve from disk is event-loop block
+    // time, which memory-mapped reads cut directly. An inconclusive
+    // classification ("wal-unverified": no databasePath, no resolvable parent,
+    // no matching mount entry) keeps mmap off - an unmapped I/O error is
+    // recoverable, but a mapped one raises a signal SQLite cannot catch (#60349).
+    db.exec(`PRAGMA mmap_size = ${DEFAULT_SQLITE_MMAP_SIZE_BYTES};`);
+  }
 
   const runCheckpoint = (mode: SqliteWalCheckpointMode): boolean => {
     try {
