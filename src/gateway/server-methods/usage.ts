@@ -739,6 +739,7 @@ async function discoverAllSessionsForUsage(params: {
       const agentId = normalizeAgentId(agent.id);
       const sessions = await discoverAllSessions({
         agentId,
+        config: params.config,
         startMs: params.startMs,
         endMs: params.endMs,
         includeFirstUserMessage: false,
