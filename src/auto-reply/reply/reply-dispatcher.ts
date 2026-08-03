@@ -8,6 +8,7 @@ import {
   isProvenDeliveryNotSentError,
 } from "../../infra/delivery-recovery.shared.js";
 import { collectErrorGraphCandidates } from "../../infra/errors.js";
+import { isOutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { generateSecureInt } from "../../infra/secure-random.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
@@ -50,8 +51,19 @@ export type ReplyDispatchDeliveryOutcome =
   | "failed-deliver";
 
 function isRetryableNoSendFailure(error: unknown): boolean {
+  // An OutboundDeliveryError with sentBeforeError === false proves no
+  // recipient-visible send occurred (e.g. channel listener not ready,
+  // reachout timelock active). Treat it as proven-not-sent so the
+  // pendingFinalDelivery marker is preserved (#117441), but still run the
+  // full graph-wide visible-send guard below — a nested cause may carry
+  // partial-delivery evidence that overrides the wrapper's sentBeforeError.
+  const provenNotSent =
+    isProvenDeliveryNotSentError(error) ||
+    (isOutboundDeliveryError(error) && !error.sentBeforeError);
+  if (!provenNotSent) {
+    return false;
+  }
   return (
-    isProvenDeliveryNotSentError(error) &&
     !findPlatformMessageRejectedError(error) &&
     !collectErrorGraphCandidates(error, (candidate) => [
       candidate.cause,
