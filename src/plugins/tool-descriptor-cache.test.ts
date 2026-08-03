@@ -140,12 +140,24 @@ describe("plugin tool descriptor cache keys", () => {
         parameters: { type: "object", properties: {} },
         outputSchema,
         requiredClientCaps: ["inline-widgets"],
+        canYield: true,
+        executionMode: "sequential",
+        catalogMode: "direct-only",
+        hideFromChannelProgress: true,
+        resultContentSource: "network",
         execute: async () => ({ content: [], details: {} }),
       },
     });
 
     expect(cached.requiredClientCaps).toEqual(["inline-widgets"]);
     expect(cached.descriptor.outputSchema).toBe(outputSchema);
+    expect(cached.runtimeMetadata).toEqual({
+      canYield: true,
+      executionMode: "sequential",
+      catalogMode: "direct-only",
+      hideFromChannelProgress: true,
+      resultContentSource: "network",
+    });
   });
 
   it("isolates descriptor caches by declared gateway client capabilities", () => {
