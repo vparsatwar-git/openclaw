@@ -147,6 +147,7 @@ export type PluginManifestSecretProviderIntegration = {
   jsonOnly?: boolean;
   env?: Record<string, string>;
   passEnv?: string[];
+  /** @deprecated Ignored. Plugin entrypoint paths are always verified. */
   allowInsecurePath?: boolean;
 };
 
