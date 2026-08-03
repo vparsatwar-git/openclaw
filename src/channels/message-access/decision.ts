@@ -9,7 +9,12 @@ import {
   allowedImplicitMentionKindsFromConfig,
   resolveInboundMentionDecision,
 } from "../mention-gating.js";
-import { applyMutableIdentifierPolicy, redactedAllowlistDiagnostics } from "./allowlist.js";
+import { applyIdentifierAuthenticationPolicy, redactedAllowlistDiagnostics } from "./allowlist.js";
+import {
+  DEFAULT_IDENTIFIER_AUTHENTICATION,
+  meetsIdentifierAuthentication,
+  minimumIdentifierAuthenticationFrom,
+} from "./identifier-authentication.js";
 import {
   applyEventAuthModeToSenderGate,
   senderGateForDirect,
@@ -95,10 +100,22 @@ function commandGate(params: {
     };
   }
   const useAccessGroups = command.useAccessGroups ?? true;
-  // Command authorization combines owner and group allowlists after mutable-id policy so
-  // command control cannot be granted by identifiers the current policy rejects.
-  const owner = applyMutableIdentifierPolicy(params.state.allowlists.commandOwner, params.policy);
-  const group = applyMutableIdentifierPolicy(params.state.allowlists.commandGroup, params.policy);
+  // Command authorization combines owner and group allowlists after the identifier
+  // authentication gate so command control cannot be granted by identifiers this policy,
+  // or this message, does not support.
+  const subjectAuthentication = params.state.subjectAuthentication;
+  const owner = applyIdentifierAuthenticationPolicy({
+    allowlist: params.state.allowlists.commandOwner,
+    policy: params.policy,
+    subjectAuthentication,
+    subjectIdentifierKinds: params.state.subjectIdentifierKinds,
+  });
+  const group = applyIdentifierAuthenticationPolicy({
+    allowlist: params.state.allowlists.commandGroup,
+    policy: params.policy,
+    subjectAuthentication,
+    subjectIdentifierKinds: params.state.subjectIdentifierKinds,
+  });
   const authorized = resolveCommandAuthorizedFromAuthorizers({
     useAccessGroups,
     modeWhenAccessGroupsOff: command.modeWhenAccessGroupsOff,
@@ -138,6 +155,7 @@ function mergeCommandMatch(
 
 function eventGate(params: {
   state: ChannelIngressState;
+  policy: ChannelIngressPolicyInput;
   senderGate: AccessGraphGate;
   commandGate: AccessGraphGate;
 }): AccessGraphGate {
@@ -171,7 +189,18 @@ function eventGate(params: {
     if (!params.state.event.hasOriginSubject) {
       return eventResult(false, "origin_subject_missing");
     }
-    const matched = params.state.event.originSubjectMatched;
+    // The resolver reports the matched origin identity's strength alongside the match. A
+    // hand-built state may set `originSubjectMatched` without a strength; treat that as the
+    // baseline `asserted` rather than a failed match, so the minimum is applied uniformly
+    // instead of silently dropping a matched legacy state.
+    const authentication =
+      params.state.event.originSubjectAuthentication ?? DEFAULT_IDENTIFIER_AUTHENTICATION;
+    const matched =
+      params.state.event.originSubjectMatched &&
+      meetsIdentifierAuthentication(
+        authentication,
+        minimumIdentifierAuthenticationFrom(params.policy),
+      );
     return eventResult(matched, matched ? "event_authorized" : "origin_subject_not_matched");
   }
   return eventResult(
@@ -337,7 +366,7 @@ export function decideChannelIngress(
     return decisiveDecision({ admission: "drop", decision: "block", gate: command, gates });
   }
 
-  const event = eventGate({ state, senderGate: eventModeSender, commandGate: command });
+  const event = eventGate({ state, policy, senderGate: eventModeSender, commandGate: command });
   gates.push(event);
   if (!event.allowed) {
     return decisiveDecision({ admission: "drop", decision: "block", gate: event, gates });
