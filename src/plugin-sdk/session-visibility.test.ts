@@ -3,9 +3,16 @@ import {
   createAgentToAgentPolicy,
   createSessionVisibilityChecker,
   createSessionVisibilityRowChecker,
+  sessionVisibilityGatewayTesting,
 } from "./session-visibility.js";
 
 describe("scoped session access providers", () => {
+  it("keeps the legacy public test-hook export reachable from the SDK entrypoint", () => {
+    // `sessionVisibilityGatewayTesting` is published by main; removing it would
+    // break installed plugins/external tests after upgrade.
+    expect(typeof sessionVisibilityGatewayTesting.setCallGatewayForListSpawned).toBe("function");
+  });
+
   it("does not assign an unscoped default-agent row to a non-default requester", () => {
     const checker = createSessionVisibilityChecker({
       action: "history",
@@ -39,6 +46,24 @@ describe("scoped session access providers", () => {
       allowed: false,
       status: "forbidden",
       error: "Session history denied because target agent ownership is unavailable.",
+    });
+  });
+
+  it("accepts a legacy Set spawnedKeys input on the exported checker", () => {
+    const checker = createSessionVisibilityChecker({
+      action: "history",
+      requesterSessionKey: "agent:main:main",
+      visibility: "tree",
+      a2aPolicy: createAgentToAgentPolicy({}),
+      spawnedKeys: new Set(["agent:main:subagent:child-1"]),
+    });
+
+    expect(checker.check("agent:main:subagent:child-1")).toEqual({ allowed: true });
+    expect(checker.check("agent:main:subagent:unrelated")).toEqual({
+      allowed: false,
+      status: "forbidden",
+      error:
+        "Session history visibility is restricted to the current session tree and any watched same-agent group sessions (tools.sessions.visibility=tree).",
     });
   });
 
