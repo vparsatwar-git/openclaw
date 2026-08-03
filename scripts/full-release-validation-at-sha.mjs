@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+const RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
+
 const WORKFLOW = "full-release-validation.yml";
 const TRUSTED_WORKFLOW_PATH = `.github/workflows/${WORKFLOW}`;
 const RELEASE_EVIDENCE_VERIFIER_PATHS = [
@@ -47,6 +49,8 @@ function run(command, args, options = {}) {
   const output = execFileSync(command, args, {
     encoding: "utf8",
     stdio: options.stdio ?? ["ignore", "pipe", "inherit"],
+    timeout: RELEASE_VALIDATION_TIMEOUT_MS,
+    killSignal: "SIGKILL",
   });
   return typeof output === "string" ? output.trim() : "";
 }
