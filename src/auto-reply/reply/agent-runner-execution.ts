@@ -63,6 +63,7 @@ import { resolveQueuedReplyRuntimeConfig } from "./agent-runner-utils.js";
 import { shouldNotifyUserAboutCompaction } from "./compaction-notice.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
 import type { FollowupRun } from "./queue.js";
+import { retireFollowupRunCancellation } from "./queue/types.js";
 import type { ReplyMediaContext } from "./reply-media-paths.js";
 import { createReplyMediaContext } from "./reply-media-paths.runtime.js";
 import {
@@ -528,6 +529,10 @@ export async function executeAgentTurn(params: AgentTurnParams): Promise<AgentTu
     }
     terminalOutcomeCommitted = true;
     executionParams.replyOperation?.freezeAbort();
+    // Freezing makes the queued run non-abortable, so its Gateway cancel entry
+    // must retire at the same boundary or chat.abort still reports the run
+    // aborted while finalizing delivery completes.
+    retireFollowupRunCancellation(executionParams.followupRun);
   };
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(runId);
   try {

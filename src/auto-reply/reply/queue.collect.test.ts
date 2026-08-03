@@ -3034,6 +3034,48 @@ describe("followup queue collect routing", () => {
     expect(calls[1]?.prompt).toBe("live followup");
   });
 
+  it("retires all source cancellations when admitted overflow delivery freezes", async () => {
+    const key = `test-overflow-summary-freeze-retire-${Date.now()}`;
+    const { calls, done } = createDrainRecorder();
+    const sourceCancellationRetirements = [vi.fn(), vi.fn()];
+    const settings = createQueueSettings({ mode: "followup", cap: 1 });
+
+    for (const [index, prompt] of ["first dropped", "second dropped"].entries()) {
+      enqueueFollowupRun(
+        key,
+        {
+          ...createRun({ prompt }),
+          abortSignal: new AbortController().signal,
+          turnAdoptionLifecycle: {
+            onAdopted: async () => {},
+            onCancellationRetired: sourceCancellationRetirements[index],
+            onSettled: () => {},
+          },
+        },
+        settings,
+      );
+    }
+    enqueueFollowupRun(key, createRun({ prompt: "live followup" }), settings);
+
+    scheduleFollowupDrain(key, async (run) => {
+      calls.push(run);
+      if (calls.length === 1) {
+        expect(run.prompt).toContain("[Queue overflow] Dropped 2 messages due to cap.");
+        await run.turnAdoptionLifecycle?.onAdopted?.();
+        run.turnAdoptionLifecycle?.onCancellationRetired?.();
+        expect(sourceCancellationRetirements[0]).toHaveBeenCalledTimes(1);
+        expect(sourceCancellationRetirements[1]).toHaveBeenCalledTimes(1);
+        run.turnAdoptionLifecycle?.onSettled?.();
+        return;
+      }
+      done.resolve();
+    });
+    await done.promise;
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.prompt).toBe("live followup");
+  });
+
   it("admits one lifecycle-owned overflow source before delivery", async () => {
     const key = `test-overflow-summary-single-admission-${Date.now()}`;
     const events: string[] = [];
@@ -3408,6 +3450,41 @@ describe("followup queue collect routing", () => {
     expect(sourceCompletions[0]).toHaveBeenCalledTimes(1);
     expect(sourceCompletions[1]).toHaveBeenCalledTimes(1);
     expect(getExistingFollowupQueue(key)?.items ?? []).toHaveLength(0);
+  });
+
+  it("retires all source cancellations when an admitted collect group freezes", async () => {
+    const key = `test-collect-freeze-retire-${Date.now()}`;
+    const done = createDeferred<void>();
+    const sourceCancellationRetirements = [vi.fn(), vi.fn()];
+    const settings: QueueSettings = { mode: "collect", debounceMs: 0 };
+
+    for (const [index, prompt] of ["first", "second"].entries()) {
+      enqueueFollowupRun(
+        key,
+        {
+          ...createRun({ prompt }),
+          abortSignal: new AbortController().signal,
+          turnAdoptionLifecycle: {
+            onAdopted: async () => {},
+            onCancellationRetired: sourceCancellationRetirements[index],
+            onSettled: () => {},
+          },
+        },
+        settings,
+      );
+    }
+
+    scheduleFollowupDrain(key, async (run) => {
+      if (run.prompt.includes("first") || run.prompt.includes("second")) {
+        await run.turnAdoptionLifecycle?.onAdopted?.();
+        run.turnAdoptionLifecycle?.onCancellationRetired?.();
+        expect(sourceCancellationRetirements[0]).toHaveBeenCalledTimes(1);
+        expect(sourceCancellationRetirements[1]).toHaveBeenCalledTimes(1);
+        run.turnAdoptionLifecycle?.onSettled?.();
+      }
+      done.resolve();
+    });
+    await done.promise;
   });
 
   it("keeps queue cancellation connected after collect admission", async () => {
