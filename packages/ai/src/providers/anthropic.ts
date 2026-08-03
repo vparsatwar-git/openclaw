@@ -20,6 +20,7 @@ import {
 import { calculateCost } from "../model-utils.js";
 import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-options.js";
 import { applyAnthropicCacheControlToMessages } from "../transports/anthropic-payload-policy.js";
+import { parseAnthropicToolCallArgumentsStrict } from "../transports/anthropic-transport-stream.js";
 import { transportAbortError } from "../transports/transport-stream-shared.js";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../transports/transport-utils.js";
 import type {
@@ -417,6 +418,12 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
       };
       const blocks = output.content as Block[];
       const blockIndexes = new Map<number, number>();
+      // Completed tool-call blocks whose completion events are held back until
+      // the whole-turn terminal gate validates every sibling.
+      const sealedToolCalls: Array<{
+        contentIndex: number;
+        block: ToolCall & { partialJson: string };
+      }> = [];
 
       for await (const event of iterateAnthropicEvents(response, refusalBuffer !== undefined)) {
         if (event.type === "message_start") {
@@ -443,6 +450,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
             // surviving text prefix the fallback model continued from.
             refusalBuffer?.discard();
             blockIndexes.clear();
+            sealedToolCalls.length = 0;
             applyAnthropicFallbackBoundary({
               output,
               boundary: fallbackBoundary,
@@ -610,16 +618,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
                 partial: output,
               });
             } else if (block.type === "toolCall") {
-              block.arguments = parseStreamingJson(block.partialJson);
-              // Finalize in-place and strip the scratch buffer so replay only
-              // carries parsed arguments.
-              delete (block as { partialJson?: string }).partialJson;
-              eventSink.push({
-                type: "toolcall_end",
-                contentIndex: index,
-                toolCall: block,
-                partial: output,
-              });
+              // Hold the completion event back: terminal validation runs on the
+              // whole sealed set after the stream ends, so a malformed sibling
+              // can never strand an earlier valid toolcall_end (all-or-nothing).
+              sealedToolCalls.push({ contentIndex: index, block });
             }
           }
         } else if (event.type === "message_delta") {
@@ -647,10 +649,33 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicOpti
         throw new Error(output.errorMessage ?? "An unknown error occurred");
       }
 
+      // Terminal gate: strictly validate every completed tool call before
+      // releasing any toolcall_end. The lenient streaming parser repairs
+      // truncated JSON into a partial object; an empty buffer means the start
+      // block's input already carries the complete arguments. A strict failure
+      // throws into the error path, which retains no tool calls at all.
+      for (const sealed of sealedToolCalls) {
+        if (sealed.block.partialJson.trim() !== "") {
+          sealed.block.arguments = parseAnthropicToolCallArgumentsStrict(sealed.block.partialJson);
+        }
+        // Strip the scratch buffer so replay only carries parsed arguments.
+        delete (sealed.block as { partialJson?: string }).partialJson;
+      }
+      for (const sealed of sealedToolCalls) {
+        eventSink.push({
+          type: "toolcall_end",
+          contentIndex: sealed.contentIndex,
+          toolCall: sealed.block,
+          partial: output,
+        });
+      }
+
       refusalBuffer?.flush();
       stream.push({ type: "done", reason: output.stopReason, message: output });
       stream.end();
     } catch (error) {
+      // Failed or canceled generations must never retain partially repaired tool calls.
+      output.content = output.content.filter((block) => block.type !== "toolCall");
       for (const block of output.content) {
         delete (block as { index?: number }).index;
         // partialJson is only a streaming scratch buffer; never persist it.

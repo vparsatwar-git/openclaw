@@ -587,6 +587,20 @@ function parseAnthropicToolCallArguments(inputJson: string): unknown {
   return parseJsonObjectPreservingUnsafeIntegers(inputJson) ?? parseStreamingJson(inputJson);
 }
 
+/**
+ * Terminal seal for a completed tool-call block. The lenient streaming parser
+ * repairs truncated or malformed JSON into partial objects, which would let a
+ * tool execute with incomplete arguments; the completed payload must parse
+ * strictly into a JSON object.
+ */
+export function parseAnthropicToolCallArgumentsStrict(inputJson: string): Record<string, unknown> {
+  const parsed = parseJsonObjectPreservingUnsafeIntegers(inputJson);
+  if (parsed) {
+    return parsed;
+  }
+  throw new Error("Anthropic completed tool call has invalid JSON arguments");
+}
+
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 
 /** Resolve the effective Anthropic API base URL from model or environment. */
@@ -1204,6 +1218,12 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
           }
           pendingTextEnds.length = 0;
         };
+        // Completed tool-call blocks whose completion events are held back
+        // until the whole-turn terminal gate validates every sibling.
+        const sealedToolCalls: Array<{
+          contentIndex: number;
+          block: Extract<TransportContentBlock, { type: "toolCall" }>;
+        }> = [];
         const eventIndexKey = (eventIndex: unknown) =>
           typeof eventIndex === "number" ? eventIndex : -1;
         const appendReasoningContentThinkingDelta = (
@@ -1349,6 +1369,7 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
               // the surviving text prefix the fallback model continued from.
               refusalBuffer?.discard();
               pendingTextEnds.length = 0;
+              sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
               applyAnthropicFallbackBoundary({
@@ -1649,13 +1670,10 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
               continue;
             }
             if (block.type === "toolCall") {
-              delete block.partialJson;
-              eventSink.push({
-                type: "toolcall_end",
-                contentIndex: index,
-                toolCall: block as never,
-                partial: output as never,
-              });
+              // Hold the completion event back: terminal validation runs on the
+              // whole sealed set after the stream ends, so a malformed sibling
+              // can never strand an earlier valid toolcall_end (all-or-nothing).
+              sealedToolCalls.push({ contentIndex: index, block });
               finishReasoningContentSidecars(event.index);
             }
             continue;
@@ -1695,6 +1713,26 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new Error(output.errorMessage ?? "An unknown error occurred");
         }
+        // Terminal gate: strictly validate every completed tool call before
+        // releasing any toolcall_end. The lenient streaming parser repairs
+        // truncated JSON into a partial object; an empty buffer means the start
+        // block's input already carries the complete arguments. A strict
+        // failure throws into the error path, which retains no tool calls.
+        for (const sealed of sealedToolCalls) {
+          const partialJson = sealed.block.partialJson;
+          if (typeof partialJson === "string" && partialJson.trim() !== "") {
+            sealed.block.arguments = parseAnthropicToolCallArgumentsStrict(partialJson);
+          }
+          delete sealed.block.partialJson;
+        }
+        for (const sealed of sealedToolCalls) {
+          eventSink.push({
+            type: "toolcall_end",
+            contentIndex: sealed.contentIndex,
+            toolCall: sealed.block as never,
+            partial: output as never,
+          });
+        }
         refusalBuffer?.flush();
         // Backstop: streaming tags commentary at the tool-boundary above, but
         // replay/non-streaming assembly may reach here with tool calls untagged.
@@ -1720,6 +1758,8 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
           signal: options?.signal,
           error,
           cleanup: () => {
+            // Failed or canceled streams must never retain partially repaired tool calls.
+            output.content = output.content.filter((block) => block.type !== "toolCall");
             for (const block of output.content) {
               delete block.index;
             }
