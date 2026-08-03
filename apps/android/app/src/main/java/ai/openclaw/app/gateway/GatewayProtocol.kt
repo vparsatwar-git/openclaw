@@ -72,6 +72,7 @@ data class GatewayNodeInvokeRequest(
   val paramsJson: String? = null,
   val timeoutMs: Long? = null,
   val idempotencyKey: String? = null,
+  val sessionKey: String? = null,
 )
 
 @Serializable
@@ -377,6 +378,7 @@ enum class GatewayMethod(
   NodeList("node.list"),
   NodeDescribe("node.describe"),
   NodePluginSurfaceRefresh("node.pluginSurface.refresh"),
+  NodeProtocolFeaturesUpdate("node.protocolFeatures.update"),
   NodePluginToolsUpdate("node.pluginTools.update"),
   NodeSkillsUpdate("node.skills.update"),
   NodePendingDrain("node.pending.drain"),
