@@ -35,19 +35,7 @@ export type SessionAccessAction = "history" | "send" | "list" | "status";
 /** Result of checking whether one session operation may target a session. */
 export type SessionAccessResult =
   | { allowed: true; expectedSessionId?: string }
-  | {
-      allowed: false;
-      error: string;
-      status: "forbidden";
-      /**
-       * Why the access was denied. "policy" is a genuine authorization denial;
-       * "lookup-failed" means spawned-session ownership could not be determined
-       * because the underlying lookup threw (transient transport/store error),
-       * which fail-closes as a denial but is distinguishable for callers that
-       * treat permission errors as permanent. See issue #114653.
-       */
-      reason?: "policy" | "lookup-failed";
-    };
+  | { allowed: false; error: string; status: "forbidden" };
 
 type ScopedSessionAccessRequest = {
   action: Exclude<SessionAccessAction, "list">;
@@ -316,22 +304,19 @@ function treeVisibilityMessage(action: SessionAccessAction): string {
   return `${actionPrefix(action)} visibility is restricted to the current session tree and any watched same-agent group sessions (tools.sessions.visibility=tree).`;
 }
 
-/** Create a direct session-key visibility checker for one requester/action pair. */
-function createSessionVisibilityCheckerImpl(params: {
+type SessionVisibilityCheckerParams = {
   action: SessionAccessAction;
   defaultAgentId?: string;
   requesterAgentId?: string;
   requesterSessionKey: string;
   visibility: SessionToolsVisibility;
   a2aPolicy: AgentToAgentPolicy;
-  spawnedKeys: SpawnedSessionKeysResult | Set<string> | null;
-}): { check: (targetSessionKey: string) => SessionAccessResult } {
-  // The exported checker keeps its legacy `Set<string>` input contract: a
-  // plugin-provided Set is a successful lookup (no failure classification is
-  // possible for it). Only the richer core-private result can carry the
-  // `lookup-failed` outcome (issue #114653).
-  const spawnedKeys: SpawnedSessionKeysResult | null =
-    params.spawnedKeys instanceof Set ? { ok: true, keys: params.spawnedKeys } : params.spawnedKeys;
+};
+
+function createSessionVisibilityCheckerWithResult(
+  params: SessionVisibilityCheckerParams & { spawnedKeys: SpawnedSessionKeysResult | null },
+): { check: (targetSessionKey: string) => SessionAccessResult } {
+  const spawnedKeys = params.spawnedKeys;
   const rowChecker = createSessionVisibilityRowChecker({
     action: params.action,
     defaultAgentId: params.defaultAgentId,
@@ -379,20 +364,24 @@ function createSessionVisibilityCheckerImpl(params: {
         return {
           allowed: false,
           status: "forbidden",
-          reason: "lookup-failed",
           error: `${actionPrefix(params.action)} denied because spawned-session ownership lookup failed (transient); retry the operation.`,
         };
-      }
-      // "Target agent ownership is unavailable" is an availability outcome, not
-      // a policy decision; leave it unclassified rather than mislabel it.
-      if (!result.reason && !result.error.includes("ownership is unavailable")) {
-        return { ...result, reason: "policy" };
       }
     }
     return result;
   };
 
   return { check };
+}
+
+/** Create a direct session-key visibility checker for one requester/action pair. */
+function createSessionVisibilityCheckerImpl(
+  params: SessionVisibilityCheckerParams & { spawnedKeys: Set<string> | null },
+): { check: (targetSessionKey: string) => SessionAccessResult } {
+  return createSessionVisibilityCheckerWithResult({
+    ...params,
+    spawnedKeys: params.spawnedKeys ? { ok: true, keys: params.spawnedKeys } : null,
+  });
 }
 
 /** Direct-key visibility checker plus registration for narrow host-owned grants. */
@@ -531,7 +520,7 @@ export async function createSessionVisibilityGuard(params: {
     params.action !== "list" && (params.visibility === "tree" || params.visibility === "all")
       ? await listSpawnedSessionKeysWithResult({ requesterSessionKey: params.requesterSessionKey })
       : null;
-  return createSessionVisibilityChecker({
+  return createSessionVisibilityCheckerWithResult({
     action: params.action,
     defaultAgentId: params.defaultAgentId,
     requesterAgentId: params.requesterAgentId,

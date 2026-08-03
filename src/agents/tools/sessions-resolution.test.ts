@@ -298,7 +298,6 @@ describe("resolved session visibility checks", () => {
     expect(result).toMatchObject({
       ok: false,
       status: "forbidden",
-      reason: "lookup-failed",
       error:
         "Session history denied because spawned-session ownership lookup failed (transient); retry the operation.",
     });

@@ -27,7 +27,6 @@ describe("scoped session access providers", () => {
     expect(checker.check("main")).toEqual({
       allowed: false,
       status: "forbidden",
-      reason: "policy",
       error:
         "Session history visibility is restricted. Set tools.sessions.visibility=all and tools.agentToAgent.enabled=true to allow cross-agent access; use tools.agentToAgent.allow to restrict permitted agent pairs.",
     });
@@ -63,7 +62,6 @@ describe("scoped session access providers", () => {
     expect(checker.check("agent:main:subagent:unrelated")).toEqual({
       allowed: false,
       status: "forbidden",
-      reason: "policy",
       error:
         "Session history visibility is restricted to the current session tree and any watched same-agent group sessions (tools.sessions.visibility=tree).",
     });
@@ -140,7 +138,7 @@ describe("scoped session access providers", () => {
         requesterSessionKey: "agent:main:clickclack:channel:discussion",
         visibility: "tree",
         a2aPolicy: createAgentToAgentPolicy({}),
-        spawnedKeys: { ok: true, keys: new Set() },
+        spawnedKeys: new Set(),
       });
     const history = makeChecker("history");
     const send = makeChecker("send");

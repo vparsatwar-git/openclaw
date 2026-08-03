@@ -426,7 +426,6 @@ describe("createSessionVisibilityGuard", () => {
     expect(guard.check("agent:codex:acp:child-1")).toEqual({
       allowed: false,
       status: "forbidden",
-      reason: "policy",
       error:
         "Session history visibility is restricted. Set tools.sessions.visibility=all and tools.agentToAgent.enabled=true to allow cross-agent access; use tools.agentToAgent.allow to restrict permitted agent pairs.",
     });
@@ -525,7 +524,6 @@ describe("createSessionVisibilityGuard", () => {
     expect(guard.check("agent:ops:main")).toEqual({
       allowed: false,
       status: "forbidden",
-      reason: "policy",
       error:
         "Agent-to-agent messaging is disabled. Set tools.agentToAgent.enabled=true to allow cross-agent sends.",
     });
@@ -543,13 +541,12 @@ describe("createSessionVisibilityGuard", () => {
     expect(guard.check("agent:main:forum:group:1")).toEqual({
       allowed: false,
       status: "forbidden",
-      reason: "policy",
       error:
         "Session history visibility is restricted to the current session (tools.sessions.visibility=self).",
     });
   });
 
-  it("marks tree-visibility denial as lookup-failed when spawned lookup throws", async () => {
+  it("reports a transient tree-visibility lookup failure distinctly", async () => {
     loggerMocks.logWarn.mockClear();
     sessionsResolutionTesting.setDepsForTest({
       callGateway: vi.fn(async () => {
@@ -569,7 +566,6 @@ describe("createSessionVisibilityGuard", () => {
       expect(result.allowed).toBe(false);
       expect(result).toMatchObject({
         status: "forbidden",
-        reason: "lookup-failed",
       });
       if (!result.allowed) {
         expect(result.error).toMatch(/ownership lookup failed/i);
@@ -627,7 +623,6 @@ describe("createSessionVisibilityGuard", () => {
         expect(guard.check("agent:main:telegram:group:unwatched")).toEqual({
           allowed: false,
           status: "forbidden",
-          reason: "lookup-failed",
           error:
             "Session history denied because spawned-session ownership lookup failed (transient); retry the operation.",
         });

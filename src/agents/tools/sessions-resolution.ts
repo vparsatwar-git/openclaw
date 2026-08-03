@@ -184,7 +184,6 @@ type VisibleSessionReferenceResolution =
       ok: false;
       status: "forbidden";
       error: string;
-      reason?: "lookup-failed";
       displayKey: string;
     };
 
@@ -514,7 +513,6 @@ export async function resolveVisibleSessionReference(params: {
     return {
       ok: false,
       status: "forbidden",
-      reason: "lookup-failed",
       error: `${resolutionActionPrefix(params.action)} denied because spawned-session ownership lookup failed (transient); retry the operation.`,
       displayKey,
     };
