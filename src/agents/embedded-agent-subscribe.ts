@@ -224,6 +224,7 @@ export function subscribeEmbeddedAgentSession(params: SubscribeEmbeddedAgentSess
       typeof params.onReasoningStream === "function",
     deltaBuffer: "",
     thinkingTagStream: createThinkingTagStreamState(),
+    deltaBufferIsCommentary: false,
     blockBuffer: "",
     // Track if a streamed chunk opened a <think> block (stateful across chunks).
     blockState: { thinking: false, final: false, inlineCode: createInlineCodeState() },
@@ -457,6 +458,7 @@ export function subscribeEmbeddedAgentSession(params: SubscribeEmbeddedAgentSess
   const resetAssistantMessageState = (nextAssistantTextBaseline: number) => {
     state.deltaBuffer = "";
     state.thinkingTagStream = createThinkingTagStreamState();
+    state.deltaBufferIsCommentary = false;
     state.blockBuffer = "";
     blockChunker?.reset();
     replyDirectiveAccumulator.reset();
@@ -1473,8 +1475,62 @@ export function subscribeEmbeddedAgentSession(params: SubscribeEmbeddedAgentSess
     sessionUnsubscribe();
   };
 
+  /**
+   * Flushes partial streaming output to assistantTexts before a timeout abort.
+   * This reads the raw text accumulated in deltaBuffer, strips non-visible
+   * stream content (think/final blocks, downgraded tool call text), then
+   * commits the visible remainder, so any text the model generated before
+   * the timeout fired is preserved rather than discarded (see #113182).
+   * A no-op when there is no pending text after filtering.
+   *
+   * Normalizes the buffered streaming text at a terminal boundary (timeout
+   * abort). This mirrors the normal completion normalization: the buffer is
+   * treated as the final chunk (`final: true` resolves any trailing fence or
+   * block-tag fragment), and the subscription's configured final-tag policy
+   * (`params.enforceFinalTag`) is honored inside `stripBlockTags` — the same
+   * shared filter the normal streaming path applies before committing text.
+   * Fresh block state is used so an unclosed <think> or <final> tag from the
+   * live-stream boundary does not cause the earlier visible prefix to be
+   * treated as hidden content (see P1: Finalize the full buffer with fresh
+   * filter state).
+   */
+  const finalizeFlushedAssistantText = (text: string) =>
+    stripDowngradedToolCallText(
+      stripBlockTags(
+        text,
+        {
+          thinking: false,
+          final: false,
+          inlineCode: createInlineCodeState(),
+        },
+        // Terminal chunk: resolve any trailing fence/tag fragments. This does
+        // not change the final-tag policy — stripBlockTags still honors the
+        // configured params.enforceFinalTag (same as handleMessageEnd).
+        { final: true },
+      ),
+    ).trimEnd();
+
+  const flushPartialAssistantText = () => {
+    const text = state.deltaBuffer;
+    if (text) {
+      if (state.deltaBufferIsCommentary) {
+        // Commentary-phase items are deliberately excluded from reply buffers
+        // by the normal stream path; never commit them at the timeout boundary
+        // (see P1: Keep commentary out of timeout-flushed assistant text).
+        state.deltaBuffer = "";
+        return;
+      }
+      const visibleText = finalizeFlushedAssistantText(text);
+      if (visibleText) {
+        pushAssistantText(visibleText);
+      }
+      state.deltaBuffer = "";
+    }
+  };
+
   return {
     assistantTexts,
+    flushPartialAssistantText,
     getCurrentAttemptAssistant: () =>
       currentAttemptAssistant ? structuredClone(currentAttemptAssistant) : undefined,
     getLastAssistantTextMessageIndex: () =>
