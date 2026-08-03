@@ -210,6 +210,7 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +45: restore typed session-catalog and tool-results exports promised to plugins.
       // +1: forwarding-routed approver-restricted native approval capability factory.
       // +1: shared inbound-event delivery correlation factory for channel plugins.
+      // +1: queryInstructionTemplate embedding provider option (#79702).
       4822,
       env,
     ),
@@ -252,6 +253,7 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +14: restore callable session-catalog and tool-results helpers promised to plugins.
       // +1: forwarding-routed approver-restricted native approval capability factory.
       // +1: shared inbound-event delivery correlation factory for channel plugins.
+      // +1: queryInstructionTemplate embedding provider option (#79702).
       2899,
       env,
     ),
