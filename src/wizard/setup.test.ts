@@ -2081,6 +2081,77 @@ describe("runSetupWizard", () => {
     expect(opts.openaiApiKey).toBe("sk-flag-value");
   });
 
+  it("runs explicit auth without model selection when keeping the existing model config", async () => {
+    const existingConfig: OpenClawConfig = {
+      agents: {
+        defaults: { model: { primary: "openai/gpt-5.5" } },
+        entries: { main: { default: true } },
+      },
+    };
+    readConfigFileSnapshot.mockResolvedValue(configSnapshot(existingConfig));
+    resolveProviderPluginChoice.mockReturnValue({
+      provider: {
+        id: "ollama",
+        label: "Ollama",
+        auth: [],
+        wizard: {
+          setup: {
+            modelSelection: {
+              promptWhenAuthChoiceProvided: true,
+              allowKeepCurrent: false,
+            },
+          },
+        },
+      },
+      method: {
+        id: "local",
+        label: "Ollama",
+        kind: "custom",
+        run: vi.fn(async () => ({ profiles: [] })),
+      },
+      wizard: {
+        modelSelection: {
+          promptWhenAuthChoiceProvided: true,
+          allowKeepCurrent: false,
+        },
+      },
+    });
+    const select = vi.fn(async ({ message }: WizardSelectParams<unknown>) =>
+      message === "Setup mode" ? "keep-model" : "quickstart",
+    ) as unknown as WizardPrompter["select"];
+
+    await runSetupWizard(
+      {
+        acceptRisk: true,
+        authChoice: "ollama",
+        installDaemon: false,
+        skipChannels: true,
+        skipSkills: true,
+        skipSearch: true,
+        skipHealth: true,
+        skipUi: true,
+        workspace: await makeCaseDir("keep-model-explicit-auth-"),
+      },
+      createRuntime(),
+      buildWizardPrompter({ select }),
+    );
+
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Setup mode", initialValue: "keep-model" }),
+    );
+    expect(applyAuthChoice).toHaveBeenCalledTimes(1);
+    const call = getMockCallArg(applyAuthChoice, 0, 0, "explicit auth choice");
+    expect((call as { authChoice?: string }).authChoice).toBe("ollama");
+    expect(promptDefaultModel).not.toHaveBeenCalled();
+    expect(
+      (
+        (call as { config: OpenClawConfig }).config.agents?.defaults?.model as {
+          primary?: string;
+        }
+      )?.primary,
+    ).toBe("openai/gpt-5.5");
+  });
+
   it("passes preserveExistingDefaultModel to applyAuthChoice to protect existing default model", async () => {
     applyAuthChoice.mockReset();
     applyAuthChoice.mockImplementationOnce(async (args) => ({

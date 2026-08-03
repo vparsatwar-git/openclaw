@@ -128,6 +128,7 @@ async function resolveAuthChoiceModelSelectionPolicy(params: {
 export async function runSetupModelAuthStep(params: {
   config: OpenClawConfig;
   stagedCandidate?: SetupModelAuthCandidate;
+  preserveExistingModelSelection?: boolean;
   opts: OnboardOptions;
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
@@ -297,7 +298,8 @@ export async function runSetupModelAuthStep(params: {
       resolvePreferredProviderForAuthChoice,
     });
     const shouldPromptModelSelection =
-      authChoiceFromPrompt || authChoiceModelSelectionPolicy?.promptWhenAuthChoiceProvided;
+      !params.preserveExistingModelSelection &&
+      (authChoiceFromPrompt || authChoiceModelSelectionPolicy?.promptWhenAuthChoiceProvided);
     if (shouldPromptModelSelection) {
       const modelSelection = await promptDefaultModel({
         config: nextConfig,
