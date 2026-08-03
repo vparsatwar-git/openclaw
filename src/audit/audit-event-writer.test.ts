@@ -1,5 +1,5 @@
-import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -8,7 +8,7 @@ import { listAuditEvents } from "./audit-event-store.js";
 import type { AuditEventInput } from "./audit-event-types.js";
 import { createAuditEventWriter } from "./audit-event-writer.js";
 
-const tempDirs: string[] = [];
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function input(): AuditEventInput {
   return {
@@ -29,13 +29,9 @@ afterEach(() => {
   closeOpenClawStateDatabaseForTest();
 });
 
-afterAll(() => {
-  cleanupTempDirs(tempDirs);
-});
-
 describe("audit event worker", () => {
   it("returns immediately under SQLite contention and flushes before stop", async () => {
-    const stateDir = makeTempDir(tempDirs, "openclaw-audit-writer-");
+    const stateDir = tempDirs.make("openclaw-audit-writer-");
     const database = { env: { OPENCLAW_STATE_DIR: stateDir } };
     const errors: string[] = [];
     const writer = createAuditEventWriter({ stateDir, onError: (error) => errors.push(error) });
@@ -50,5 +46,31 @@ describe("audit event worker", () => {
     await writer.stop();
     expect(errors).toEqual([]);
     expect(listAuditEvents({ database, limit: 10 }).events).toHaveLength(1);
+  });
+
+  it("accepts bounded final records after the live queue fills", async () => {
+    const stateDir = tempDirs.make("openclaw-audit-writer-final-");
+    const database = { env: { OPENCLAW_STATE_DIR: stateDir } };
+    const errors: string[] = [];
+    const writer = createAuditEventWriter({
+      stateDir,
+      maxPending: 1,
+      onError: (error) => errors.push(error),
+    });
+    await writer.ready;
+    const { db } = openOpenClawStateDatabase(database);
+    const finalInput = input();
+    finalInput.sourceId = "run-2:2:started";
+    finalInput.sourceSequence = 2;
+    finalInput.runId = "run-2";
+    db.exec("BEGIN IMMEDIATE");
+    expect(writer.record(input())).toBe(true);
+    expect(writer.record(finalInput)).toBe(false);
+    const stopped = writer.stop([finalInput]);
+    db.exec("ROLLBACK");
+
+    await stopped;
+    expect(errors).toEqual(["audit event queue is full (1); dropping metadata"]);
+    expect(listAuditEvents({ database, limit: 10 }).events).toHaveLength(2);
   });
 });
