@@ -653,4 +653,26 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
       toolsAllow: ["message"],
     });
   });
+
+  it("retires queued cancellation ownership when execution freezes", async () => {
+    const { replyOperation } = createMockReplyOperation();
+    const onCancellationRetired = vi.fn();
+    const followupRun = createFollowupRun();
+    followupRun.turnAdoptionLifecycle = {
+      onAdopted: async () => {},
+      onCancellationRetired,
+    };
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "ok" }],
+      meta: {},
+    });
+
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      replyOperation,
+    });
+
+    expect(onCancellationRetired).toHaveBeenCalledTimes(1);
+  });
 });

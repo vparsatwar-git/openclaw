@@ -974,6 +974,14 @@ async function runSyntheticOverflowSummary(params: {
               await params.onAdmitted?.();
               admitted = true;
             },
+            onCancellationRetired: () => {
+              // The aggregate run is non-abortable once execution freezes; the
+              // synthetic owner has no queued entry of its own, so retire the
+              // real sources it stands for.
+              for (const source of params.sources) {
+                retireFollowupRunCancellation(source);
+              }
+            },
             onSettled: () => {
               if (admitted) {
                 for (const source of params.sources) {
@@ -1291,6 +1299,11 @@ export function scheduleFollowupDrain(
                         // Synthetic aggregate owner — sources keep their own admission.
                         admission: "cancel-only" as const,
                         onAdopted: admitGroupSources,
+                        onCancellationRetired: () => {
+                          for (const item of activeGroupItems) {
+                            retireFollowupRunCancellation(item);
+                          }
+                        },
                         onSettled: () => {
                           if (admitted) {
                             completeGroup();
