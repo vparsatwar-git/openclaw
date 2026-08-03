@@ -1,6 +1,7 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveDirectiveOnlyTtsCaptionText } from "../../tts/directives.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
@@ -21,9 +22,11 @@ import {
   reconcilePendingFinalDeliveryAfterSettlement,
 } from "./dispatch-from-config.pending-final.js";
 import type { ReplyDispatchDeliveryOutcome } from "./reply-dispatcher.js";
+import { captureReplyDispatchDeliveryOutcome } from "./reply-dispatcher.js";
 
 export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState) {
   const {
+    canCaptionFinalTts,
     cfg,
     chatType,
     ctx,
@@ -47,6 +50,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     throwIfDispatchOperationAborted,
     turnLedger,
     waitForPendingDirectBlockReplyDelivery,
+    willUseCaptionedFinalTts,
   } = state;
   const replies = replyResult ? (Array.isArray(replyResult) ? replyResult : [replyResult]) : [];
   const pendingFinalDelivery = {
@@ -76,6 +80,13 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
 
   let queuedFinal = false;
   let routedFinalCount = 0;
+  let deliveredFinalTtsMedia = false;
+  let deliveredFinalToUser = false;
+  // Tracks whether any delivered final carried visible text/caption. In
+  // captioned-final mode an ordinary media-only final delivers to the user but
+  // carries no text, so deliveredFinalToUser alone would wrongly suppress the
+  // accumulated block-text fallback. This signal keeps that text flowing.
+  let deliveredFinalVisibleText = false;
   let attemptedFinalDelivery = false;
   let finalDeliveryFailed = false;
   const finalDeliveries: Array<{
@@ -83,6 +94,39 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     payload: ReplyPayload;
   }> = [];
   let allQueuedFinalsObserved = true;
+  // Captioned-final mode suppresses the streamed block text so the final voice can
+  // carry it as a caption. A voice sent through the raw dispatcher only proves
+  // admission when sendFinalReply returns — the visible send (e.g. Telegram
+  // sendVoice) settles async and can still fail. This registers a post-settlement
+  // recovery (a sibling of the transcript-mirror settle task) that re-sends the
+  // accumulated block text as a text-only final when THIS voice's own outcome
+  // failed/cancelled, so suppressed content is never silently dropped. Scoping to
+  // the voice's per-payload delivery outcome — not an aggregate final-outcome delta —
+  // keeps a sibling final's failure from re-sending duplicate block text (#83511). It
+  // runs after waitForIdle inside settleReplyDispatcher, off the reply hot path, so it
+  // never blocks completion the way an inline waitForIdle would (#99549).
+  const registerCaptionedFinalTextRecovery = (
+    voiceOutcome: Promise<ReplyDispatchDeliveryOutcome>,
+  ) => {
+    const directiveFallbackText =
+      !state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText
+        ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
+        : undefined;
+    const fallbackText = directiveFallbackText ?? state.progressState.accumulatedBlockText;
+    if (!fallbackText.trim()) {
+      return;
+    }
+    registerReplyDispatcherSettledTask(dispatcher, async () => {
+      // The captioned voice reached the user; its caption already carried the text.
+      if ((await voiceOutcome) === "delivered") {
+        return;
+      }
+      dispatcher.sendFinalReply({ text: fallbackText });
+      // Re-drain so the recovery text flushes before settle completes; the enqueue
+      // extends the same send chain waitForIdle returns.
+      await dispatcher.waitForIdle();
+    });
+  };
   // Explicit command turns (native or authorized text-slash like /compact) are
   // user-initiated, so a marked terminal reply for the command bypasses
   // room_event suppression. Ambient marked notices (no CommandTurn) stay
@@ -134,6 +178,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     attemptedFinalDelivery = true;
     queuedFinal = finalReply.queuedFinal || queuedFinal;
+    deliveredFinalTtsMedia = finalReply.deliveredMedia || deliveredFinalTtsMedia;
+    deliveredFinalToUser = finalReply.deliveredFinal || deliveredFinalToUser;
+    deliveredFinalVisibleText = finalReply.deliveredFinalVisibleText || deliveredFinalVisibleText;
     routedFinalCount += finalReply.routedFinalCount;
     if (finalReply.queuedFinal) {
       if (finalReply.dispatcherOutcome) {
@@ -141,6 +188,18 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       } else {
         allQueuedFinalsObserved = false;
       }
+    }
+    // A captioned final voice admitted through the raw dispatcher is only queued
+    // here, not confirmed delivered. Recover the suppressed block text if THIS
+    // voice's own outcome fails/cancels async. deliveredMedia is set only for a
+    // genuinely synthesized voice on the direct-dispatcher path (dispatcherOutcome
+    // present); the routed path already knows delivery synchronously.
+    if (
+      state.willUseCaptionedFinalTts &&
+      finalReply.deliveredMedia &&
+      finalReply.dispatcherOutcome
+    ) {
+      registerCaptionedFinalTextRecovery(finalReply.dispatcherOutcome);
     }
     if (!finalReply.queuedFinal && finalReply.routedFinalCount === 0) {
       finalDeliveryFailed = true;
@@ -190,15 +249,22 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       channelId: deliveryChannel,
       accountId: replyRoute.accountId,
     });
-    // Generate TTS-only reply after block streaming completes (when there's no final reply).
-    // This handles the case where block streaming succeeds and drops final payloads,
-    // but we still want TTS audio to be generated from the accumulated block content.
     if (
       ttsMode === "final" &&
-      replies.length === 0 &&
+      !deliveredFinalTtsMedia &&
+      // Gate on delivered-to-user, not the handled flag: a hook-suppressed final
+      // sets queuedFinal (handled) but never reaches the user, so the synth + text
+      // fallback must still run. Genuine deliveries keep this blocked. In
+      // captioned-final mode an ordinary media-only final delivers to the user but
+      // carries no visible text, so block on delivered visible text/TTS media there
+      // instead — otherwise the accumulated assistant text would be dropped.
+      (willUseCaptionedFinalTts
+        ? !(deliveredFinalTtsMedia || deliveredFinalVisibleText)
+        : !deliveredFinalToUser) &&
       state.progressState.blockCount > 0 &&
       state.progressState.accumulatedBlockTtsText.trim()
     ) {
+      let ttsMediaDelivered = false;
       try {
         await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
         throwIfDispatchOperationAborted();
@@ -212,23 +278,37 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           accountId: replyRoute.accountId,
         });
         throwIfDispatchOperationAborted();
-        // Only send if TTS was actually applied (mediaUrl exists)
         if (ttsSyntheticReply.mediaUrl) {
-          // Send TTS-only payload (no text, just audio) so it doesn't duplicate the block content.
-          // Keep the spoken text only for hooks/archive consumers.
-          const ttsOnlyPayload = markReplyPayloadAsTtsSupplement(
+          const directiveConsumedAllText =
+            !state.progressState.deliveredAnyVisibleBlockText &&
+            state.cleanBlockTtsDirectiveText != null;
+          const directiveCaptionText =
+            canCaptionFinalTts && directiveConsumedAllText
+              ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
+              : undefined;
+          const finalCaptionText = directiveCaptionText
+            ? directiveCaptionText
+            : canCaptionFinalTts && willUseCaptionedFinalTts
+              ? state.progressState.accumulatedBlockText
+              : undefined;
+          const textAlreadyDelivered =
+            canCaptionFinalTts && finalCaptionText
+              ? undefined
+              : { visibleTextAlreadyDelivered: true };
+          const ttsPayload = markReplyPayloadAsTtsSupplement(
             {
+              ...(finalCaptionText ? { text: finalCaptionText } : {}),
               mediaUrl: ttsSyntheticReply.mediaUrl,
               audioAsVoice: ttsSyntheticReply.audioAsVoice,
               spokenText: state.progressState.accumulatedBlockTtsText,
               trustedLocalMedia: true,
             },
             state.progressState.accumulatedBlockTtsText,
-            { visibleTextAlreadyDelivered: true },
+            textAlreadyDelivered,
           );
-          const normalizedTtsOnlyPayload = await state.normalizeReplyMediaPayload(ttsOnlyPayload);
+          const normalizedTtsPayload = await state.normalizeReplyMediaPayload(ttsPayload);
           throwIfDispatchOperationAborted();
-          const result = await routeReplyToOriginating(normalizedTtsOnlyPayload, {
+          const result = await routeReplyToOriginating(normalizedTtsPayload, {
             abortSignal: getDispatchAbortSignal(),
             kind: "final",
           });
@@ -236,6 +316,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             queuedFinal = result.ok || queuedFinal;
             if (isRoutedReplyDelivered(result)) {
               routedFinalCount += 1;
+              ttsMediaDelivered = true;
             }
             if (!result.ok) {
               logVerbose(
@@ -245,8 +326,19 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           } else {
             throwIfDispatchOperationAborted();
             markInboundDedupeReplayUnsafe();
-            queuedFinal =
-              turnLedger.sendQueued("final", normalizedTtsOnlyPayload).queued || queuedFinal;
+            // sendFinalReply only proves admission; the synthesized voice settles
+            // async and can still fail. Optimistically suppress the inline text
+            // fallback and register a post-settlement recovery that re-sends the block
+            // text if THIS voice's own outcome fails/cancels — mirroring the
+            // direct-final recovery, and keeping the reply operation off waitForIdle
+            // (the deadlock removed in #99549).
+            const ttsVoiceOutcome = captureReplyDispatchDeliveryOutcome(normalizedTtsPayload);
+            const ttsSend = turnLedger.sendQueued("final", normalizedTtsPayload);
+            queuedFinal = ttsSend.queued || queuedFinal;
+            ttsMediaDelivered = ttsSend.queued;
+            if (ttsSend.queued && ttsVoiceOutcome.isTracked()) {
+              registerCaptionedFinalTextRecovery(ttsVoiceOutcome.promise);
+            }
           }
         }
       } catch (err) {
@@ -256,6 +348,44 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         logVerbose(
           `dispatch-from-config: accumulated block TTS failed: ${formatErrorMessage(err)}`,
         );
+      }
+      if (
+        !ttsMediaDelivered &&
+        state.progressState.accumulatedBlockText.trim() &&
+        (willUseCaptionedFinalTts ||
+          (!state.progressState.deliveredAnyVisibleBlockText &&
+            state.cleanBlockTtsDirectiveText != null))
+      ) {
+        try {
+          throwIfDispatchOperationAborted();
+          const directiveFallbackText =
+            !state.progressState.deliveredAnyVisibleBlockText && state.cleanBlockTtsDirectiveText
+              ? resolveDirectiveOnlyTtsCaptionText(state.progressState.accumulatedBlockText)
+              : undefined;
+          const fallbackText = directiveFallbackText ?? state.progressState.accumulatedBlockText;
+          if (fallbackText) {
+            const fallbackPayload: ReplyPayload = { text: fallbackText };
+            const result = await routeReplyToOriginating(fallbackPayload, {
+              abortSignal: getDispatchAbortSignal(),
+              kind: "final",
+            });
+            if (result) {
+              queuedFinal = result.ok || queuedFinal;
+              if (isRoutedReplyDelivered(result)) {
+                routedFinalCount += 1;
+              }
+            } else {
+              throwIfDispatchOperationAborted();
+              markInboundDedupeReplayUnsafe();
+              queuedFinal = turnLedger.sendQueued("final", fallbackPayload).queued || queuedFinal;
+            }
+          }
+        } catch (err) {
+          if (isDispatchReplyOperationAbortedError(err)) {
+            throw err;
+          }
+          logVerbose(`dispatch-from-config: TTS text fallback failed: ${formatErrorMessage(err)}`);
+        }
       }
     }
   }

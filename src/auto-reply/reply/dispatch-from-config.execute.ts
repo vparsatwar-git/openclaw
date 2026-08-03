@@ -29,6 +29,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     cleanBlockTtsDirectiveText,
     commentaryPayloadsEnabled,
     ctx,
+    canCaptionFinalTts,
     deliveryChannel,
     dispatcher,
     flushPendingCommentaryProgress,
@@ -63,6 +64,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     typing,
     waitForPendingDirectBlockReplyDelivery,
     wrapProgressCallback,
+    willUseCaptionedFinalTts,
   } = state;
   let deliberateSilentTerminalReply = false;
   const replyResult = await runWithDispatchLifecycleAdmission(
@@ -90,7 +92,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 shouldSuppressToolErrorWarnings: state.shouldSuppressToolErrorWarnings,
                 typingPolicy: typing.typingPolicy,
                 suppressTyping: typing.suppressTyping,
-                onPartialReply: wrapProgressCallback(params.replyOptions?.onPartialReply),
+                onPartialReply: canCaptionFinalTts
+                  ? undefined
+                  : wrapProgressCallback(params.replyOptions?.onPartialReply),
                 onReasoningStream: wrapProgressCallback(params.replyOptions?.onReasoningStream),
                 streamReasoningInNonStreamModes:
                   params.replyOptions?.streamReasoningInNonStreamModes,
@@ -201,11 +205,26 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                     ) {
                       return;
                     }
-                    const visibleToolPayload = isForcedToolProgress
+                    let visibleToolPayload = isForcedToolProgress
                       ? payload
                       : resolveToolDeliveryPayload(payload);
                     if (!visibleToolPayload) {
                       return;
+                    }
+                    if (willUseCaptionedFinalTts) {
+                      // Tool results that carry media must drop their text so the caption
+                      // is not duplicated by the final TTS voice note caption. Text-only
+                      // tool results stay intact — they are progress/status, not the
+                      // caption content owned by the final reply.
+                      // NOTE: uses media-only check (not the broader block-path check that
+                      // also covers presentation/interactive/channelData) because tool
+                      // results with interactive/approval content but no media need their
+                      // text preserved — it IS the content, not a duplicate caption.
+                      const hasMedia =
+                        resolveSendableOutboundReplyParts(visibleToolPayload).hasMedia;
+                      if (hasMedia) {
+                        visibleToolPayload = { ...visibleToolPayload, text: undefined };
+                      }
                     }
                     const ttsPayload = await maybeApplyTtsWithFinalizationLease({
                       payload: visibleToolPayload,
@@ -447,7 +466,18 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                       state.progressState.accumulatedBlockTtsText += payload.text;
                       state.progressState.blockCount++;
                     }
-                    const visiblePayload =
+                    if (willUseCaptionedFinalTts) {
+                      const hasNonTextContent =
+                        payload.mediaUrl ||
+                        (payload.mediaUrls && payload.mediaUrls.length > 0) ||
+                        payload.presentation ||
+                        payload.interactive ||
+                        payload.channelData;
+                      if (!hasNonTextContent) {
+                        return;
+                      }
+                    }
+                    let visiblePayload =
                       payload.text &&
                       cleanBlockTtsDirectiveText &&
                       !isStatusNotice &&
@@ -461,6 +491,10 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                             });
                           })()
                         : payload;
+                    if (willUseCaptionedFinalTts) {
+                      // Strip text from media blocks — caption goes on the final TTS voice note
+                      visiblePayload = { ...visiblePayload, text: undefined };
+                    }
                     if (!hasOutboundReplyContent(visiblePayload, { trimText: true })) {
                       return;
                     }
@@ -507,11 +541,14 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                         false,
                         "block",
                       );
-                      state.recordRoutedBlockReplyDelivery(normalizedPayload, result);
+                      if (state.recordRoutedBlockReplyDelivery(normalizedPayload, result)) {
+                        state.progressState.deliveredAnyVisibleBlockText = true;
+                      }
                     } else {
                       markInboundDedupeReplayUnsafe();
                       const delivered = state.sendTrackedBlockReply(normalizedPayload);
                       if (delivered) {
+                        state.progressState.deliveredAnyVisibleBlockText = true;
                         state.progressState.hasPendingDirectBlockReplyDelivery = true;
                       }
                     }
