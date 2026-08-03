@@ -842,7 +842,7 @@ describe("secret ref resolver", () => {
   it("fails closed on Windows when exec provider ACL source is unknown", async () => {
     await withMockedWindowsPlatform(async () => {
       await expect(resolveExecSecret(execProtocolV1ScriptPath)).rejects.toThrow(
-        /ACL verification unavailable on Windows/,
+        /ACL verification is unavailable on Windows/,
       );
     });
   });
