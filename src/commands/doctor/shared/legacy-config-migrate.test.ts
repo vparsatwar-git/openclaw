@@ -3184,6 +3184,155 @@ describe("gateway.port out-of-range repair migrate", () => {
   });
 });
 
+describe("gateway.auth.rateLimit out-of-range repair migrate", () => {
+  it("removes non-positive gateway.auth.rateLimit.maxAttempts and records a change", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: 0 } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.maxAttempts (0). It must be a positive integer; the gateway will use the default of 10.",
+    ]);
+    expect(res.config).not.toHaveProperty("gateway");
+  });
+
+  it("removes negative gateway.auth.rateLimit.maxAttempts and records a change", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: -1 } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.maxAttempts (-1). It must be a positive integer; the gateway will use the default of 10.",
+    ]);
+  });
+
+  it("removes fractional gateway.auth.rateLimit.maxAttempts and records a change", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: 2.5 } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.maxAttempts (2.5). It must be a positive integer; the gateway will use the default of 10.",
+    ]);
+  });
+
+  it("removes non-finite gateway.auth.rateLimit.maxAttempts and records a change", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: Number.NaN } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.maxAttempts (NaN). It must be a positive integer; the gateway will use the default of 10.",
+    ]);
+  });
+
+  it("preserves other gateway.auth.rateLimit keys when removing maxAttempts", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: 0, windowMs: 60_000 } } },
+    });
+
+    expect(res.config?.gateway?.auth?.rateLimit).toStrictEqual({ windowMs: 60_000 });
+  });
+
+  it("preserves valid gateway.auth.rateLimit.maxAttempts values", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: 5 } } },
+    });
+
+    expect(res.config).toBeNull();
+    expect(res.changes).toEqual([]);
+  });
+
+  it("is idempotent for out-of-range values", () => {
+    const first = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: 0 } } },
+    });
+    expect(first.changes.length).toBe(1);
+
+    const second = migrateLegacyConfigForTest(first.config);
+    expect(second.changes).toStrictEqual([]);
+  });
+
+  it("removes non-positive gateway.auth.rateLimit.windowMs and records a change", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { windowMs: 0 } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.windowMs (0). It must be an integer of at least 1000ms; the gateway will use the default of 60000.",
+    ]);
+    expect(res.config).not.toHaveProperty("gateway");
+  });
+
+  it("removes non-positive gateway.auth.rateLimit.lockoutMs and records a change", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { lockoutMs: -1 } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.lockoutMs (-1). It must be an integer of at least 1000ms; the gateway will use the default of 300000.",
+    ]);
+  });
+
+  it("removes a positive windowMs/lockoutMs below the 1000ms runtime floor", () => {
+    // 500 is a positive integer -- it previously passed the old "positive
+    // integer" migration check untouched, then got silently rewritten to
+    // 1000ms by the runtime clamp with no visible repair.
+    const windowRes = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { windowMs: 500 } } },
+    });
+    expect(windowRes.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.windowMs (500). It must be an integer of at least 1000ms; the gateway will use the default of 60000.",
+    ]);
+
+    const lockoutRes = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { lockoutMs: 999 } } },
+    });
+    expect(lockoutRes.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.lockoutMs (999). It must be an integer of at least 1000ms; the gateway will use the default of 300000.",
+    ]);
+  });
+
+  it("preserves gateway.auth.rateLimit.windowMs/lockoutMs values exactly at the 1000ms floor", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { windowMs: 1_000, lockoutMs: 1_000 } } },
+    });
+
+    expect(res.config).toBeNull();
+    expect(res.changes).toEqual([]);
+  });
+
+  it("removes multiple invalid fields in one pass and records a change per field", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { maxAttempts: 0, windowMs: 1.5, lockoutMs: Number.NaN } } },
+    });
+
+    expect(res.changes).toStrictEqual([
+      "Removed invalid gateway.auth.rateLimit.maxAttempts (0). It must be a positive integer; the gateway will use the default of 10.",
+      "Removed invalid gateway.auth.rateLimit.windowMs (1.5). It must be an integer of at least 1000ms; the gateway will use the default of 60000.",
+      "Removed invalid gateway.auth.rateLimit.lockoutMs (NaN). It must be an integer of at least 1000ms; the gateway will use the default of 300000.",
+    ]);
+    expect(res.config).not.toHaveProperty("gateway");
+  });
+
+  it("preserves other auth keys when removing the whole rateLimit block", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { mode: "token", rateLimit: { windowMs: 0 } } },
+    });
+
+    expect(res.config?.gateway).toEqual({ auth: { mode: "token" } });
+  });
+
+  it("preserves valid gateway.auth.rateLimit.windowMs and lockoutMs values", () => {
+    const res = migrateLegacyConfigForTest({
+      gateway: { auth: { rateLimit: { windowMs: 30_000, lockoutMs: 120_000 } } },
+    });
+
+    expect(res.config).toBeNull();
+    expect(res.changes).toEqual([]);
+  });
+});
+
 describe("legacy model compat migrate", () => {
   it("upgrades the retired xAI quality image slug without pinning active aliases", () => {
     const raw = {
