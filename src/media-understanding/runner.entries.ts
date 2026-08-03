@@ -1020,6 +1020,10 @@ export async function runCliEntry(params: {
     throw new Error(`CLI entry missing command for ${capability}`);
   }
   const requestOverrides = resolveMediaRequestOverrides(params.config);
+  const language =
+    capability === "audio"
+      ? (requestOverrides.language ?? entry.language ?? params.config?.language)
+      : undefined;
   const { maxBytes, maxChars, timeoutMs, prompt } = resolveEntryRunOptions({
     capability,
     entry,
@@ -1061,7 +1065,7 @@ export async function runCliEntry(params: {
       OutputDir: outputDir,
       OutputBase: outputBase,
       Prompt: requestOverrides.prompt ?? prompt,
-      ...(requestOverrides.language ? { Language: requestOverrides.language } : {}),
+      ...(language ? { Language: language } : {}),
       MaxChars: maxChars,
     };
     for (const key of [

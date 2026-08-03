@@ -196,6 +196,39 @@ describe("media-understanding CLI audio entry", () => {
   });
 
   it.each([
+    {
+      name: "capability default",
+      entryLanguage: undefined,
+      requestLanguage: undefined,
+      expected: "fr",
+    },
+    { name: "model entry", entryLanguage: "de", requestLanguage: undefined, expected: "de" },
+    { name: "request override", entryLanguage: "de", requestLanguage: "en", expected: "en" },
+  ])("resolves $name language for CLI templating", async (testCase) => {
+    await withAudioFixture("openclaw-cli-language", async ({ ctx, media, cache }) => {
+      await runCliEntry({
+        capability: "audio",
+        entry: {
+          type: "cli",
+          command: "mock-transcriber",
+          args: ["--language", "{{Language}}"],
+          language: testCase.entryLanguage,
+        },
+        cfg: { tools: { media: { audio: { language: "fr" } } } } as OpenClawConfig,
+        ctx,
+        attachment: requireFirstAttachment(media),
+        cache,
+        config: {
+          language: "fr",
+          _requestLanguageOverride: testCase.requestLanguage,
+        } as never,
+      });
+    });
+
+    expect(requireFirstRunExecCall()[1]).toEqual(["--language", testCase.expected]);
+  });
+
+  it.each([
     { name: "one attachment", count: 1, leadingEmpty: false },
     { name: "many attachments after an empty slot", count: 2, leadingEmpty: true },
   ])(
