@@ -5,6 +5,7 @@ import {
   formatUnknownCompactionReasonDetail,
   isBenignCompactionSkipResult,
   isBenignCompactionSkipReason,
+  isTransientCompactionFailureResult,
   resolveCompactionFailureReason,
 } from "./compact-reasons.js";
 
@@ -64,6 +65,17 @@ describe("classifyCompactionReason", () => {
   it("keeps unclassified provider errors in the stable unknown bucket", () => {
     expect(classifyCompactionReason("No API provider registered for api: ollama")).toBe("unknown");
   });
+
+  it.each([
+    ["Compaction timed out", "timeout"],
+    ["Provider returned 429 rate limit", "provider_error_429"],
+    ["Provider returned 503 from model", "provider_error_5xx"],
+    ["Provider returned 400", "provider_error_4xx"],
+    ["Provider returned 401", "provider_error_4xx"],
+    ["Provider returned 403", "provider_error_4xx"],
+  ])("classifies provider failure %s as %s", (reason, expected) => {
+    expect(classifyCompactionReason(reason)).toBe(expected);
+  });
 });
 
 describe("isBenignCompactionSkipReason", () => {
@@ -88,6 +100,30 @@ describe("isBenignCompactionSkipReason", () => {
       expect(isBenignCompactionSkipResult({ ok: true, compacted: false, reason })).toBe(false);
     },
   );
+});
+
+describe("isTransientCompactionFailureResult", () => {
+  it.each([
+    [{ reason: "provider timeout", status: 408, code: "ETIMEDOUT" }],
+    [{ reason: "rate_limit", status: 429, code: "rate_limit_exceeded" }],
+    [{ reason: "server_error", status: 503, code: "upstream_unavailable" }],
+  ])("treats structured provider failure %j as transient", (failure) => {
+    expect(isTransientCompactionFailureResult({ ok: false, compacted: false, failure })).toBe(true);
+  });
+
+  it.each([
+    {
+      ok: false,
+      compacted: false,
+      reason: "Provider returned 503 but the context engine failed internally",
+      failure: { reason: "auth", status: 401, code: "context_engine_failure" },
+    },
+    { ok: false, compacted: false, reason: "Provider returned 503" },
+    { ok: false, compacted: false, failure: { reason: "format", status: 400 } },
+    { ok: true, compacted: false, failure: { reason: "server_error", status: 503 } },
+  ])("keeps non-transient or non-failure result %j blocking", (result) => {
+    expect(isTransientCompactionFailureResult(result)).toBe(false);
+  });
 });
 
 describe("formatUnknownCompactionReasonDetail", () => {

@@ -57,12 +57,10 @@ export function classifyCompactionReason(reason?: string): string {
   if (text.includes("timed out") || text.includes("timeout")) {
     return "timeout";
   }
-  if (
-    text.includes("400") ||
-    text.includes("401") ||
-    text.includes("403") ||
-    text.includes("429")
-  ) {
+  if (text.includes("429")) {
+    return "provider_error_429";
+  }
+  if (text.includes("400") || text.includes("401") || text.includes("403")) {
     return "provider_error_4xx";
   }
   if (
@@ -80,6 +78,41 @@ export function classifyCompactionReason(reason?: string): string {
 export function isBenignCompactionSkipReason(reason?: string): boolean {
   const classification = classifyCompactionReason(reason);
   return classification === "below_threshold" || classification === "already_compacted";
+}
+
+/** Return whether structured failure metadata identifies a retryable provider outage. */
+export function isTransientCompactionFailureResult(result: {
+  ok: boolean;
+  compacted: boolean;
+  failure?: {
+    reason?: string;
+    status?: number;
+    code?: string;
+  };
+}): boolean {
+  if (result.ok || result.compacted || !result.failure) {
+    return false;
+  }
+  const status = result.failure.status;
+  if (status === 408 || status === 429 || (status !== undefined && status >= 500 && status < 600)) {
+    return true;
+  }
+  if (
+    result.failure.reason === "timeout" ||
+    result.failure.reason === "rate_limit" ||
+    result.failure.reason === "server_error" ||
+    result.failure.reason === "overloaded"
+  ) {
+    return true;
+  }
+  return (
+    result.failure.code === "ETIMEDOUT" ||
+    result.failure.code === "ESOCKETTIMEDOUT" ||
+    result.failure.code === "UND_ERR_CONNECT_TIMEOUT" ||
+    result.failure.code === "UND_ERR_HEADERS_TIMEOUT" ||
+    result.failure.code === "UND_ERR_BODY_TIMEOUT" ||
+    result.failure.code === "rate_limit_exceeded"
+  );
 }
 
 /** Return whether a compaction result is an intentional no-op rather than a failure. */
