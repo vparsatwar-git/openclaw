@@ -101,6 +101,19 @@ describe("concept vocabulary", () => {
     expect(tags).not.toContain("importance");
   });
 
+  it("drops numeric compound noise while preserving ordinary vocabulary", () => {
+    const tags = deriveConceptTags({
+      path: "memory/2026-04-04.md",
+      snippet: "kept theme 1.00 51-54 gateway",
+    });
+
+    expect(tags).toContain("gateway");
+    expect(tags).toContain("kept");
+    expect(tags).toContain("theme");
+    expect(tags).not.toContain("1.00");
+    expect(tags).not.toContain("51-54");
+  });
+
   it("summarizes entry coverage across latin, cjk, and mixed tags", () => {
     expect(
       summarizeConceptTagScriptCoverage([
