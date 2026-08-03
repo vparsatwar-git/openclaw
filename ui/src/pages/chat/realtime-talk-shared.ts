@@ -217,6 +217,7 @@ type ChatPayload = {
 
 type AgentWaitResult = {
   status?: string;
+  resultText?: string;
   error?: string;
   stopReason?: string;
   endedAt?: number;
@@ -227,8 +228,6 @@ type AgentWaitResult = {
   livenessState?: string;
   yielded?: boolean;
 };
-
-const EMPTY_FINAL_FALLBACK_GRACE_MS = 500;
 
 function extractTextFromMessage(message: unknown): string {
   if (!message || typeof message !== "object") {
@@ -299,7 +298,6 @@ function waitForChatResult(params: {
     }, params.timeoutMs);
     let settled = false;
     let emptyFinalWaitStarted = false;
-    let emptyFinalFallbackTimer: number | undefined;
     const onAbort = () => {
       settleReject(new DOMException("OpenClaw tool call aborted", "AbortError"));
     };
@@ -330,6 +328,7 @@ function waitForChatResult(params: {
         .request<AgentWaitResult>("agent.wait", {
           runId: params.runId,
           timeoutMs: params.timeoutMs,
+          awaitChatResult: true,
         })
         .then((result) => {
           if (settled) {
@@ -343,9 +342,7 @@ function waitForChatResult(params: {
           if (result?.status === "timeout") {
             return;
           }
-          emptyFinalFallbackTimer = window.setTimeout(() => {
-            settleResolve("OpenClaw finished with no text.");
-          }, EMPTY_FINAL_FALLBACK_GRACE_MS);
+          settleResolve(result?.resultText?.trim() || "OpenClaw finished with no text.");
         })
         .catch((error: unknown) => {
           settleReject(error instanceof Error ? error : new Error(String(error)));
@@ -377,9 +374,6 @@ function waitForChatResult(params: {
     });
     function cleanup() {
       window.clearTimeout(timer);
-      if (emptyFinalFallbackTimer !== undefined) {
-        window.clearTimeout(emptyFinalFallbackTimer);
-      }
       params.signal?.removeEventListener("abort", onAbort);
       unsubscribe();
     }
