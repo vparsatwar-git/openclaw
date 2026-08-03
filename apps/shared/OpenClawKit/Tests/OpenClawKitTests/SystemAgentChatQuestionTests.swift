@@ -87,6 +87,117 @@ struct SystemAgentChatQuestionTests {
         }
     }
 
+    @Test
+    func `valid QR presentation decodes and round trips`() throws {
+        let json =
+            """
+            {
+              "sessionId": "test-session",
+              "reply": "Scan the code.",
+              "action": "none",
+              "presentation": \(Self.qrPresentationJSON)
+            }
+            """
+        let decoded = try JSONDecoder().decode(SystemAgentChatResult.self, from: Data(json.utf8))
+        let presentation = try #require(decoded.presentation)
+
+        #expect(presentation.kind == "qr")
+        #expect(presentation.dataurl == "data:image/png;base64,AAAA")
+        #expect(presentation.expiresatms == 1)
+        #expect(presentation.wizardinputpending)
+        #expect(presentation.question.id == "setup-qr")
+        #expect(presentation.question.options.count == 1)
+        #expect(presentation.question.options[0].label == "Continue")
+        #expect(!presentation.question.allowskip)
+
+        let roundTripped = try JSONDecoder().decode(
+            SystemAgentChatResult.self,
+            from: JSONEncoder().encode(decoded))
+        #expect(roundTripped.presentation?.dataurl == presentation.dataurl)
+        #expect(roundTripped.presentation?.question.options[0].label == "Continue")
+    }
+
+    @Test
+    func `QR presentation ignores additive nested fields`() throws {
+        let json =
+            """
+            {
+              "kind": "qr",
+              "dataUrl": "data:image/png;base64,AAAA",
+              "expiresAtMs": 1,
+              "wizardInputPending": true,
+              "futurePresentation": {"ignored": true},
+              "question": {
+                "id": "setup-qr",
+                "header": "Scan QR code",
+                "question": "Scan, then continue.",
+                "options": [{"label": "Continue"}],
+                "allowSkip": false,
+                "futureQuestion": ["ignored"]
+              }
+            }
+            """
+        let decoded = try JSONDecoder().decode(
+            SystemAgentChatPresentation.self,
+            from: Data(json.utf8))
+
+        #expect(decoded.kind == "qr")
+        #expect(decoded.question.id == "setup-qr")
+        #expect(decoded.question.options.count == 1)
+    }
+
+    @Test
+    func `QR presentation rejects competing top-level state`() {
+        let invalidResults = [
+            """
+            {
+              "sessionId": "test-session",
+              "reply": "Scan the code.",
+              "action": "open-agent",
+              "presentation": \(Self.qrPresentationJSON)
+            }
+            """,
+            """
+            {
+              "sessionId": "test-session",
+              "reply": "Scan the code.",
+              "action": "none",
+              "wizardInputPending": true,
+              "presentation": \(Self.qrPresentationJSON)
+            }
+            """,
+        ]
+
+        for json in invalidResults {
+            #expect(throws: DecodingError.self) {
+                try JSONDecoder().decode(SystemAgentChatResult.self, from: Data(json.utf8))
+            }
+        }
+    }
+
+    @Test
+    func `QR acknowledgement requires exactly one option`() {
+        let invalidPresentation = Self.qrPresentationJSON.replacingOccurrences(
+            of: #"[{"label":"Continue"}]"#,
+            with: #"[{"label":"Continue"},{"label":"Again"}]"#)
+        let json =
+            """
+            {
+              "sessionId": "test-session",
+              "reply": "Scan the code.",
+              "action": "none",
+              "presentation": \(invalidPresentation)
+            }
+            """
+
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SystemAgentChatResult.self, from: Data(json.utf8))
+        }
+    }
+
+    private static let qrPresentationJSON =
+        #"{"kind":"qr","dataUrl":"data:image/png;base64,AAAA","expiresAtMs":1,"wizardInputPending":true,"question":{"id":"setup-qr","header":"Scan QR code","question":"Scan, then continue.","options":[{"label":"Continue"}],"allowSkip":false}}"#
+
     private static func parse(_ questionJSON: String) throws -> SystemAgentChatQuestion? {
         let result = try JSONDecoder().decode(
             SystemAgentChatResult.self,
