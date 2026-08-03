@@ -747,4 +747,185 @@ describe("noteSecurityWarnings gateway exposure", () => {
     expect(message).not.toContain("Heartbeat defaults");
     expect(message).not.toContain('Heartbeat agent "ops"');
   });
+
+  it("warns on unsafe nested-repetition argPatterns in persisted exec approvals", async () => {
+    await withExecApprovalsFile(
+      {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              {
+                pattern: "/usr/bin/python3",
+                argPattern: "(a+)+$",
+                source: "allow-always",
+              },
+              {
+                pattern: "/bin/echo",
+                argPattern: "^hello$",
+                source: "allow-always",
+              },
+            ],
+          },
+        },
+      },
+      async () => {
+        await noteSecurityWarnings({} as OpenClawConfig);
+      },
+    );
+
+    const message = lastMessage();
+    expect(message).toContain("persisted exec-approval argPattern");
+    expect(message).toContain("unsafe");
+    expect(message).toContain("agents.main");
+    expect(message).toContain("/usr/bin/python3");
+    expect(message).toContain("unsafe-nested-repetition");
+    expect(message).toContain("openclaw doctor --fix");
+    // Safe sibling entry must not appear as a finding line
+    expect(message).not.toContain("/bin/echo");
+  });
+
+  it("does not warn when all persisted argPatterns are safe", async () => {
+    await withExecApprovalsFile(
+      {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              {
+                pattern: "/usr/bin/python3",
+                argPattern: "^script\\.py$",
+                source: "allow-always",
+              },
+              {
+                pattern: "/bin/echo",
+                source: "allow-always",
+              },
+            ],
+          },
+        },
+      },
+      async () => {
+        await noteSecurityWarnings({} as OpenClawConfig);
+      },
+    );
+
+    const message = lastMessage();
+    expect(message).not.toContain("persisted exec-approval argPattern");
+  });
+
+  it("warns on invalid regex argPatterns as well as nested repetition", async () => {
+    await withExecApprovalsFile(
+      {
+        version: 1,
+        agents: {
+          worker: {
+            allowlist: [
+              {
+                pattern: "/usr/bin/tool",
+                argPattern: "[unclosed",
+              },
+            ],
+          },
+        },
+      },
+      async () => {
+        await noteSecurityWarnings({} as OpenClawConfig);
+      },
+    );
+
+    const message = lastMessage();
+    expect(message).toContain("agents.worker");
+    expect(message).toContain("invalid-regex");
+    expect(message).toContain("openclaw doctor --fix");
+  });
+
+  it("doctor --fix removes only unsafe argPattern entries and keeps safe ones", async () => {
+    await withExecApprovalsFile(
+      {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              {
+                pattern: "/usr/bin/python3",
+                argPattern: "(a+)+$",
+                source: "allow-always",
+              },
+              {
+                pattern: "/bin/echo",
+                argPattern: "^hello$",
+                source: "allow-always",
+              },
+              {
+                pattern: "/usr/bin/safe",
+                source: "allow-always",
+              },
+            ],
+          },
+        },
+      },
+      async () => {
+        await noteSecurityWarnings({} as OpenClawConfig, { fix: true });
+
+        const message = lastMessage();
+        expect(message).toContain("FIXED");
+        expect(message).toContain("removed");
+        expect(message).toContain("agents.main");
+        expect(message).toContain("/usr/bin/python3");
+        expect(message).toContain("re-approve");
+
+        // Persistence: re-load and ensure only unsafe entry is gone
+        const { loadExecApprovals } = await import("../infra/exec-approvals-store.js");
+        const file = loadExecApprovals();
+        const allowlist = file.agents?.main?.allowlist ?? [];
+        expect(allowlist).toHaveLength(2);
+        expect(allowlist.map((e) => e.pattern).toSorted()).toEqual(["/bin/echo", "/usr/bin/safe"]);
+        expect(allowlist.every((e) => e.argPattern !== "(a+)+$")).toBe(true);
+
+        // Second --fix is a no-op (no FIXED for argPattern)
+        note.mockClear();
+        await noteSecurityWarnings({} as OpenClawConfig, { fix: true });
+        const second = lastMessage();
+        expect(second).not.toContain("persisted exec-approval argPattern");
+      },
+    );
+  });
+
+  it("does not warn or remove blank/whitespace-only argPatterns (legacy valid regex)", async () => {
+    await withExecApprovalsFile(
+      {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              {
+                pattern: "/usr/bin/python3",
+                argPattern: "   ",
+                source: "allow-always",
+              },
+              {
+                pattern: "/bin/echo",
+                argPattern: "",
+                source: "allow-always",
+              },
+            ],
+          },
+        },
+      },
+      async () => {
+        await noteSecurityWarnings({} as OpenClawConfig);
+        expect(lastMessage()).not.toContain("persisted exec-approval argPattern");
+
+        note.mockClear();
+        await noteSecurityWarnings({} as OpenClawConfig, { fix: true });
+        expect(lastMessage()).not.toContain("FIXED");
+        expect(lastMessage()).not.toContain("persisted exec-approval argPattern");
+
+        const { loadExecApprovals } = await import("../infra/exec-approvals-store.js");
+        const file = loadExecApprovals();
+        expect(file.agents?.main?.allowlist).toHaveLength(2);
+      },
+    );
+  });
 });

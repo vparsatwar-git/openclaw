@@ -1,7 +1,8 @@
 // Covers exec command resolution and allowlist paths.
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { compileSafeRegex } from "../security/safe-regex.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { makeExecutable, makePathEnv, makeTempDir } from "./exec-approvals-test-helpers.js";
 import {
@@ -18,6 +19,8 @@ import {
   resolvePolicyTargetCandidatePath,
   resolvePolicyTargetTrustPath,
 } from "./exec-approvals.js";
+import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import { matchAllowlist } from "./exec-command-resolution.js";
 
 function buildNestedEnvShellCommand(params: {
   envExecutable: string;
@@ -582,6 +585,119 @@ describe("exec-command-resolution", () => {
           String.raw`C:\Users\demo\AI\system\openclaw`,
         ),
       ).toBeUndefined();
+    });
+  });
+
+  describe("matchArgPattern ReDoS safety", () => {
+    const resolution = {
+      rawExecutable: "python3",
+      resolvedPath: "/usr/bin/python3",
+      resolvedRealPath: "/usr/bin/python3",
+      executableName: "python3",
+    };
+
+    it("rejects ReDoS-vulnerable argPattern instead of hanging", () => {
+      const redosEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: "(a+)+$",
+      };
+      expect(
+        matchAllowlist([redosEntry], resolution, ["python3", "aaaaaaaaaaaaaaaaaaaaaaaa!"]),
+      ).toBeNull();
+    });
+
+    it("warns on nested-repetition rejection", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        matchAllowlist([{ pattern: "/usr/bin/python3", argPattern: "(a+)+$" }], resolution, [
+          "python3",
+          "aaaaaaaaaaaaaaaaaaaaaaaa!",
+        ]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("unsafe nested repetition"));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("still matches a safe regex argPattern correctly", () => {
+      const safeEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: "^script\\.py$",
+      };
+      expect(matchAllowlist([safeEntry], resolution, ["python3", "script.py"])).toBe(safeEntry);
+      expect(matchAllowlist([safeEntry], resolution, ["python3", "other.py"])).toBeNull();
+    });
+
+    it("rejects an invalid regex argPattern gracefully", () => {
+      const invalidEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: "[unclosed",
+      };
+      expect(matchAllowlist([invalidEntry], resolution, ["python3", "anything"])).toBeNull();
+    });
+
+    it("rejects nested-repetition variants beyond the classic (a+)+$", () => {
+      const variants = ["(\\d+)+$", "([a-z]+)*$", "(x+x+)+y"];
+      for (const pattern of variants) {
+        const entry: ExecAllowlistEntry = {
+          pattern: "/usr/bin/python3",
+          argPattern: pattern,
+        };
+        expect(
+          matchAllowlist([entry], resolution, ["python3", "test-input"]),
+          `pattern "${pattern}" should be rejected`,
+        ).toBeNull();
+      }
+    });
+
+    it("falls back to path-only entry when argPattern is ReDoS-unsafe", () => {
+      const pathOnlyEntry: ExecAllowlistEntry = { pattern: "/usr/bin/python3" };
+      const redosEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: "(a+)+$",
+      };
+      expect(matchAllowlist([pathOnlyEntry, redosEntry], resolution, ["python3", "a.py"])).toBe(
+        pathOnlyEntry,
+      );
+    });
+
+    it("compileSafeRegex rejects ReDoS patterns that new RegExp accepts", () => {
+      const redosPatterns = ["(a+)+$", "(\\d+)+$", "([a-z]+)*$", "(x+x+)+y", "(\\w+)+$"];
+      for (const pattern of redosPatterns) {
+        expect(() => new RegExp(pattern)).not.toThrow();
+        expect(
+          compileSafeRegex(pattern),
+          `compileSafeRegex("${pattern}") must return null`,
+        ).toBeNull();
+      }
+    });
+
+    it("preserves blank and whitespace-only raw argPatterns (legacy JS RegExp)", () => {
+      // Empty string is falsy at matchAllowlist and is treated as path-only (legacy).
+      const emptyEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: "",
+      };
+      // Whitespace-only is truthy; compileSafeRegexDetailed reports reason "empty"
+      // after trim, but new RegExp(" ") remains a valid raw pattern.
+      const wsOnly: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: " ",
+      };
+      expect(matchAllowlist([emptyEntry], resolution, ["python3"])).toBe(emptyEntry);
+      expect(matchAllowlist([emptyEntry], resolution, ["python3", "x"])).toBe(emptyEntry);
+      expect(matchAllowlist([wsOnly], resolution, ["python3", " "])).toBe(wsOnly);
+      expect(matchAllowlist([wsOnly], resolution, ["python3", "x"])).toBeNull();
+    });
+
+    it("preserves whitespace-sensitive argPattern semantics after safety check", () => {
+      const wsEntry: ExecAllowlistEntry = {
+        pattern: "/usr/bin/python3",
+        argPattern: " script\\.py ",
+      };
+      // compileSafeRegexDetailed trims; we recompile original text so bare argv must miss
+      expect(matchAllowlist([wsEntry], resolution, ["python3", "script.py"])).toBeNull();
+      expect(matchAllowlist([wsEntry], resolution, ["python3", " script.py "])).toBe(wsEntry);
     });
   });
 });
