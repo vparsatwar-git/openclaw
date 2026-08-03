@@ -136,13 +136,17 @@ export async function authorizeActiveMemorySearchHits(
   params: MemorySearchAuthorization,
 ): Promise<MemorySearchAuthorization["hits"]> {
   const owner = ensureMemoryRuntime(params);
-  const authorizeSearchHits = owner?.runtime.authorizeSearchHits;
-  if (!owner || !authorizeSearchHits) {
+  if (!owner) {
     // Session artifacts need plugin-owned identity mapping before they are safe
     // to expose. Runtimes without that capability may still return memory hits.
     return params.hits.filter((hit) => hit.source !== "sessions");
   }
-  return await withMemoryRuntimeOwner(owner, async () => await authorizeSearchHits(params));
+  return await withMemoryRuntimeOwner(owner, async (runtime) => {
+    if (!runtime.authorizeSearchHits) {
+      return params.hits.filter((hit) => hit.source !== "sessions");
+    }
+    return await runtime.authorizeSearchHits(params);
+  });
 }
 
 /** Resolves current memory backend config without constructing a manager. */
