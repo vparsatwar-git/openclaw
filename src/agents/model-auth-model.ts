@@ -141,7 +141,7 @@ export async function hasAvailableAuthForProvider(params: {
   if (authConfig.resolveUsableCustomProviderApiKey({ cfg, provider })) {
     return true;
   }
-  if (resolveSyntheticLocalProviderAuth({ cfg, provider })) {
+  if (resolveSyntheticLocalProviderAuth({ cfg, provider, modelId: params.modelId })) {
     return true;
   }
   const store =
